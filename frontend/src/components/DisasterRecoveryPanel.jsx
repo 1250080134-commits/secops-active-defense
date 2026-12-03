@@ -62,10 +62,10 @@ const DisasterRecoveryPanel = ({
       <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-white">
-            Sao lưu Nóng Cơ sở Dữ liệu MySQL 8.0 (`backup_snapshots`)
+            Sao lưu Nóng Cơ sở Dữ liệu
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Thực thi `mysqldump` tạo tệp `.sql` thực tế trong `automation/backups/`, tính mã băm SHA-256 toàn vẹn và ghi nhận `audit_logs`.
+            Tạo bản sao lưu toàn vẹn kèm mã kiểm tra SHA-256 và lưu lịch sử kiểm toán tự động.
           </p>
         </div>
 
@@ -164,7 +164,7 @@ const DisasterRecoveryPanel = ({
       {/* Lịch sử các phiên khôi phục */}
       <section className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
         <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-white">Lịch sử Phiên Khôi phục Thảm họa (`restore_operations`)</h3>
+          <h3 className="text-base font-semibold text-white">Lịch sử Phiên Khôi phục Thảm họa</h3>
           <span className="text-xs text-slate-400">{restores.length} phiên</span>
         </div>
         <div className="overflow-x-auto">

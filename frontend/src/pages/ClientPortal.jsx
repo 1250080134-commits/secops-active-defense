@@ -162,7 +162,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       if (q) {
         setPortalAlert({
           type: 'success',
-          text: `Tìm thấy ${res.products?.length || 0} dịch vụ từ bảng MySQL products khớp với "${q}".`,
+          text: `Tìm thấy ${res.products?.length || 0} dịch vụ phù hợp với "${q}".`,
         });
       }
     } catch (err) {
@@ -190,7 +190,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       setOrderResult(created);
       setPortalAlert({
         type: 'success',
-        text: `Đặt hàng thành công! Đơn hàng #${created.order_id} (${created.product}) đã được lưu vào bảng orders trong MySQL.`,
+        text: `Đặt hàng thành công! Mã đơn hàng #${created.order_id} (${created.product}) đã được ghi nhận.`,
       });
       await loadOrdersIfLoggedIn();
     } catch (err) {
@@ -256,10 +256,10 @@ const ClientPortal = ({ onSwitchToSoc }) => {
             </div>
             <div>
               <span className="text-lg font-bold text-slate-900 tracking-tight">
-                CloudViet Portal — Cổng Dịch Vụ Khách Hàng Đa Người Dùng
+                CloudViet Portal — Cổng Dịch Vụ Khách Hàng
               </span>
               <p className="text-xs text-slate-500">
-                CSDL MySQL 8.0 (products &amp; orders) • Bảo vệ thời gian thực bởi SecOps WAF &amp; Virtual Patching
+                Hệ thống dịch vụ Cloud &amp; Hạ tầng bảo vệ 24/7 bởi SecOps WAF &amp; Virtual Patching
               </p>
             </div>
           </div>
@@ -392,10 +392,10 @@ const ClientPortal = ({ onSwitchToSoc }) => {
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
-                    1. Danh mục Dịch vụ Cloud &amp; Bảo mật (CSDL MySQL `products`)
+                    1. Danh mục Dịch vụ Cloud &amp; Bảo mật
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Khách hàng đăng nhập để đặt mua dịch vụ thật (lưu vào bảng `orders`). Nếu nhập mẫu SQLi/XSS, WAF sẽ tự động báo SOC và khóa IP.
+                    Đăng nhập để đặt mua dịch vụ và theo dõi đơn hàng trực tuyến. Mọi truy vấn bất thường (SQLi/XSS) đều được WAF phát hiện và ngăn chặn tự động.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -421,7 +421,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Tìm dịch vụ từ MySQL (VD: Cloud, SSL, Firewall, Backup)..."
+                  placeholder="Tìm kiếm dịch vụ (VD: Cloud, SSL, Firewall, Backup)..."
                   className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
                 />
                 <button
@@ -477,7 +477,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Mỗi khách hàng đăng nhập chỉ thấy đơn hàng thuộc `user_id` của mình trong MySQL. Thử truy cập trái phép sang <b>Đơn hàng VIP #999</b> để kiểm chứng cảnh báo IDOR &amp; <b>Virtual Patching</b>.
+                  Mỗi khách hàng đăng nhập chỉ thấy đơn hàng thuộc tài khoản của mình trong MySQL. Thử truy cập trái phép sang <b>Đơn hàng VIP #999</b> để kiểm chứng cảnh báo IDOR &amp; <b>Virtual Patching</b>.
                 </p>
 
                 {clientUser && myOrders.length > 0 && (
@@ -543,7 +543,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
               {/* Khu vực 3: Kiểm thử Lộ cấu hình (.env / .git) */}
               <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
                 <h2 className="text-base font-bold text-slate-900">
-                  3. Kiểm chứng Virtual Patching (`.env` / `.git/config`)
+                  3. Kiểm chứng Virtual Patching (.env / .git/config)
                 </h2>
                 <p className="text-xs text-slate-500">
                   Khi kỹ sư SOC bật <b>Virtual Patch</b> trên trang quản trị, các endpoint kiểm thử nhạy cảm này sẽ lập tức trả về <code>403 Forbidden</code>.

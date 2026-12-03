@@ -137,7 +137,7 @@ const AssetsCmdbPanel = ({
       {/* 1. Thêm máy chủ mới */}
       {canModify && (
         <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-semibold text-white">Thêm mới Tài sản Máy chủ (CMDB `hosts`)</h2>
+          <h2 className="text-base font-semibold text-white">Thêm mới Tài sản Máy chủ</h2>
           <form onSubmit={handleAddHost} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs">
             <div>
               <label className="block text-slate-400 mb-1">Hostname *</label>
@@ -277,7 +277,7 @@ const AssetsCmdbPanel = ({
       {/* 2. Bảng Danh sách Máy chủ */}
       <section className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
         <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">Danh sách Máy chủ &amp; Tài sản Mạng (`hosts`)</h2>
+          <h2 className="text-base font-semibold text-white">Danh sách Máy chủ &amp; Tài sản Mạng</h2>
           <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">Tổng: {hosts.length}</span>
         </div>
         <div className="overflow-x-auto">
@@ -349,7 +349,7 @@ const AssetsCmdbPanel = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold text-white">Quản lý Cấp phát IP (`ip_allocations`)</h3>
+            <h3 className="text-base font-semibold text-white">Quản lý Cấp phát IP Nội bộ</h3>
             <span className="text-xs text-slate-400">{ipAllocations.length} bản ghi</span>
           </div>
           {canModify && (
@@ -406,7 +406,7 @@ const AssetsCmdbPanel = ({
 
         <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold text-white">Tệp Cấu hình Máy chủ (`config_files`)</h3>
+            <h3 className="text-base font-semibold text-white">Tệp Cấu hình Máy chủ</h3>
             <span className="text-xs text-slate-400">{configFiles.length} tệp</span>
           </div>
           {canModify && (
