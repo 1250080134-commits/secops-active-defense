@@ -1,0 +1,432 @@
+import ipaddress
+import logging
+import os
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from app.core.database import engine, Base, async_session
+from app.core.auth import hash_password, extract_client_ip
+import app.models  # Đăng ký toàn bộ 22 mô hình SQLAlchemy vào Base.metadata
+from app.models import (
+    User,
+    UserStatus,
+    Host,
+    ServicePort,
+    ServiceProtocol,
+    ApiEndpoint,
+    HttpMethod,
+    IpAllocation,
+    ConfigFile,
+    Domain,
+    Subdomain,
+    ThreatIpReputation,
+    SecurityAlert,
+    AlertSeverity,
+    FirewallBlacklist,
+    Incident,
+    IncidentSeverity,
+    IncidentStatus,
+    RemediationTicket,
+    BackupSnapshot,
+    SnapshotType,
+    Product,
+    Order,
+    AuditLog,
+    AuditAction,
+)
+from app.api.v1 import assets, security, dr, auth, scanner, client_portal
+from app.services.security import async_isolate_compromised_asset
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+# Bộ quy tắc WAF tầng middleware phát hiện mẫu yêu cầu bất thường trên URI / Query / User-Agent
+WAF_REQUEST_SIGNATURES = (
+    "' or 1=1",
+    "union select",
+    "../etc/passwd",
+    "..\\windows\\win.ini",
+    "<script>",
+    "sqlmap",
+    "nikto",
+    "nmap scripting engine",
+)
+
+app = FastAPI(
+    title="IT Security Asset Management & Automated Incident Isolation System",
+    description="Hệ thống Quản lý Tài sản An ninh CNTT, Cổng Dịch vụ Web Client Đa người dùng và Cô lập Sự cố Tự động (MySQL 8.0).",
+    version="2.0.0",
+)
+
+# Cấu hình CORS linh hoạt từ .env cho cả Local, LAN, Docker và Online HTTPS Domain/Tunnel
+raw_origins = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
+)
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+allow_origin_regex = os.getenv(
+    "CORS_ALLOWED_ORIGIN_REGEX",
+    r"^https://.*\.trycloudflare\.com$",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_origin_regex=allow_origin_regex,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def security_inspection_middleware(request: Request, call_next):
+    """
+    Middleware giám sát gói tin HTTP thời gian thực (Lightweight WAF / IDS Sensor):
+    - Trích xuất IP thật kể cả khi đi qua Reverse Proxy (Nginx / Cloudflare Tunnel).
+    - Nếu IP nằm trong `firewall_blacklist` của MySQL -> trả 403 ngay.
+    - Nếu URI/Query/User-Agent vi phạm mẫu WAF -> tự động cô lập, lưu MySQL và chặn kết nối.
+    """
+    client_ip = extract_client_ip(request)
+    is_external_client = client_ip not in ("127.0.0.1", "::1", "localhost")
+
+    if is_external_client and not request.url.path.startswith("/api/v1/auth"):
+        try:
+            validated_ip = str(ipaddress.ip_address(client_ip))
+            async with async_session() as session:
+                bl_check = await session.execute(
+                    select(FirewallBlacklist).where(FirewallBlacklist.ip_address == validated_ip)
+                )
+                if bl_check.scalars().first():
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": f"Truy cập bị từ chối: Địa chỉ IP {validated_ip} đang bị cô lập bởi hệ thống SecOps.",
+                            "blocked_ip": validated_ip,
+                        },
+                    )
+
+            raw_target = urllib.parse.unquote(
+                f"{request.url.path}?{request.url.query} {request.headers.get('user-agent', '')}"
+            ).lower()
+
+            matched_sig = next((sig for sig in WAF_REQUEST_SIGNATURES if sig in raw_target), None)
+            if matched_sig:
+                iso_res = await async_isolate_compromised_asset(
+                    target=validated_ip,
+                    reason=f"IDS Middleware detected WAF violation ({matched_sig})",
+                )
+                async with async_session() as session:
+                    alert = SecurityAlert(
+                        alert_type="WAF/IDS Signature Violation",
+                        severity=AlertSeverity.critical,
+                        description=f"WAF chặn yêu cầu chứa mẫu vi phạm '{matched_sig}' trên URI {request.url.path}",
+                        source_ip=validated_ip,
+                        destination_ip="192.168.10.10",
+                        cvss_score="9.8",
+                        cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                        timestamp=datetime.now(timezone.utc),
+                        is_resolved=False,
+                    )
+                    session.add(alert)
+                    existing_bl = await session.execute(
+                        select(FirewallBlacklist).where(FirewallBlacklist.ip_address == validated_ip)
+                    )
+                    if not existing_bl.scalars().first():
+                        session.add(
+                            FirewallBlacklist(
+                                ip_address=validated_ip,
+                                reason=f"Tự động chặn bởi WAF Middleware (Mẫu: {matched_sig})",
+                                added_at=datetime.now(timezone.utc),
+                            )
+                        )
+                    await session.commit()
+
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": f"WAF phát hiện vi phạm ({matched_sig})! Địa chỉ IP {validated_ip} đã bị cô lập tự động.",
+                        "isolation": iso_res,
+                    },
+                )
+        except Exception as mw_err:
+            logger.debug("Bỏ qua kiểm tra middleware cho IP %s: %s", client_ip, mw_err)
+
+    return await call_next(request)
+
+
+async def seed_initial_mysql_data():
+    """Khởi tạo và bổ sung dữ liệu mẫu chuẩn UTF-8 cho toàn bộ 22 bảng trong MySQL 8.0."""
+    async with async_session() as session:
+        # 1. Seed 5 tài khoản đa vai trò (admin, analyst, viewer, 2 customer)
+        seed_users = [
+            ("admin", "admin@secops.edu.vn", "Đặng Ngọc Phát (SOC Admin)", "admin", "admin123"),
+            ("dev_sec", "dev@secops.edu.vn", "Kỹ sư DevSecOps", "analyst", "dev123"),
+            ("viewer", "audit@secops.edu.vn", "Kiểm toán viên An ninh", "viewer", "viewer123"),
+            ("khachhang_an", "an.nguyen@cloudviet.vn", "Nguyễn Văn An", "customer", "client123"),
+            ("vip_corp", "cto@saoviet-finance.vn", "Tập đoàn Tài chính Sao Việt (VIP)", "customer", "vip123"),
+        ]
+        user_map = {}
+        for uname, email, fname, role, pwd in seed_users:
+            res = await session.execute(select(User).where(User.username == uname))
+            u = res.scalars().first()
+            if not u:
+                u = User(
+                    username=uname,
+                    email=email,
+                    full_name=fname,
+                    role=role,
+                    hashed_password=hash_password(pwd),
+                    is_active=True,
+                    status=UserStatus.active,
+                )
+                session.add(u)
+                await session.flush()
+            user_map[uname] = u
+        await session.commit()
+
+        # 2. Seed Hosts, Ports, Endpoints, Domains, Alerts, Tickets nếu chưa có
+        host_res = await session.execute(select(Host).order_by(Host.id.asc()))
+        existing_hosts = host_res.scalars().all()
+        if not existing_hosts:
+            h1 = Host(hostname="prod-api-gateway-01", ip_address="192.168.10.10", mac_address="00:1a:2b:3c:4d:5e")
+            h2 = Host(hostname="prod-mysql-db-01", ip_address="192.168.10.20", mac_address="00:1a:2b:3c:4d:5f")
+            h3 = Host(hostname="client-web-portal-01", ip_address="10.10.0.15", mac_address="aa:bb:cc:dd:ee:01")
+            session.add_all([h1, h2, h3])
+            await session.flush()
+            existing_hosts = [h1, h2, h3]
+
+            session.add_all([
+                ServicePort(port_number=443, protocol=ServiceProtocol.tcp, service_name="nginx-https", host_id=h1.id),
+                ServicePort(port_number=8000, protocol=ServiceProtocol.tcp, service_name="fastapi-soc-backend", host_id=h1.id),
+                ServicePort(port_number=3306, protocol=ServiceProtocol.tcp, service_name="mysql-8.0", host_id=h2.id),
+                ServicePort(port_number=3000, protocol=ServiceProtocol.tcp, service_name="client-web-portal", host_id=h3.id),
+                ApiEndpoint(path="/api/v1/assets/hosts", method=HttpMethod.GET, host_id=h1.id),
+                ApiEndpoint(path="/api/v1/security/isolate", method=HttpMethod.POST, host_id=h1.id),
+                ApiEndpoint(path="/api/v1/client/products", method=HttpMethod.GET, host_id=h3.id),
+                ApiEndpoint(path="/api/v1/client/orders/{order_id}", method=HttpMethod.GET, host_id=h3.id),
+            ])
+
+            dom = Domain(name="secops-client.local")
+            session.add(dom)
+            await session.flush()
+            session.add_all([
+                Subdomain(name="api.secops-client.local", domain_id=dom.id),
+                Subdomain(name="portal.secops-client.local", domain_id=dom.id),
+            ])
+
+            session.add_all([
+                ThreatIpReputation(ip_address="104.244.76.13", reputation_score=88, threat_types="Tor Exit Node, SSH Brute-Force"),
+                ThreatIpReputation(ip_address="185.220.101.7", reputation_score=86, threat_types="Tor Exit Node, Port Scanner"),
+                ThreatIpReputation(ip_address="1.2.3.45", reputation_score=92, threat_types="AbuseIPDB High Confidence Bot"),
+            ])
+
+            session.add_all([
+                SecurityAlert(
+                    alert_type="SQL Input Filter Violation",
+                    severity=AlertSeverity.critical,
+                    description="Phát hiện chuỗi payload bất thường nhắm vào cổng API /api/v1/auth/login",
+                    source_ip="1.2.3.45",
+                    destination_ip="192.168.10.10",
+                    cvss_score="9.8",
+                    cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                    is_resolved=True,
+                ),
+                SecurityAlert(
+                    alert_type="SSH Brute Force (Tor Exit Node)",
+                    severity=AlertSeverity.high,
+                    description="Phát hiện hơn 150 lần đăng nhập thất bại liên tiếp từ mạng Tor Exit Node",
+                    source_ip="104.244.76.13",
+                    destination_ip="192.168.10.20",
+                    cvss_score="8.1",
+                    cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                    is_resolved=True,
+                ),
+            ])
+
+            inc = Incident(
+                title="Rà soát lộ tệp cấu hình .env & phân quyền IDOR trên Web Client",
+                description="Khởi tạo phiếu kiểm tra an ninh định kỳ cho đội ngũ Dev",
+                severity=IncidentSeverity.high,
+                status=IncidentStatus.open,
+                reported_at=datetime.now(timezone.utc),
+            )
+            session.add(inc)
+            await session.flush()
+            session.add_all([
+                RemediationTicket(
+                    incident_id=inc.id,
+                    ticket_id="SEC-1116-ENV1",
+                    description="[OWASP A05 | CVSS 9.1] Khóa truy cập công khai tệp /.env và /.git/config trên Web Client",
+                    status="open",
+                    assigned_to="dev_sec (DevSecOps Team)",
+                ),
+                RemediationTicket(
+                    incident_id=inc.id,
+                    ticket_id="SEC-1116-IDOR",
+                    description="[OWASP A01 | CVSS 8.1] Bổ sung kiểm tra quyền sở hữu đơn hàng tại /api/v1/client/orders/{id}",
+                    status="open",
+                    assigned_to="dev_sec (DevSecOps Team)",
+                ),
+            ])
+            await session.commit()
+
+        # 3. Seed IP Allocations (IPAM) nếu bảng đang trống
+        ipam_check = await session.execute(select(IpAllocation).limit(1))
+        if not ipam_check.scalars().first():
+            lease_exp = datetime.now(timezone.utc) + timedelta(days=30)
+            session.add_all([
+                IpAllocation(ip_address="192.168.10.10", mac_address="00:1a:2b:3c:4d:5e", hostname="prod-api-gateway-01", is_assigned=True, leased_until=lease_exp),
+                IpAllocation(ip_address="192.168.10.20", mac_address="00:1a:2b:3c:4d:5f", hostname="prod-mysql-db-01", is_assigned=True, leased_until=lease_exp),
+                IpAllocation(ip_address="10.10.0.15", mac_address="aa:bb:cc:dd:ee:01", hostname="client-web-portal-01", is_assigned=True, leased_until=lease_exp),
+                IpAllocation(ip_address="192.168.10.50", mac_address=None, hostname=None, is_assigned=False, leased_until=None),
+            ])
+            await session.commit()
+
+        # 4. Seed Config Files nếu bảng đang trống
+        cfg_check = await session.execute(select(ConfigFile).limit(1))
+        if not cfg_check.scalars().first() and existing_hosts:
+            h1_id = existing_hosts[0].id
+            h2_id = existing_hosts[1].id if len(existing_hosts) > 1 else h1_id
+            session.add_all([
+                ConfigFile(
+                    host_id=h1_id,
+                    path="/etc/nginx/conf.d/secops-proxy.conf",
+                    content="location /api/ {\n  proxy_pass http://backend:8000/api/;\n  proxy_set_header X-Real-IP $remote_addr;\n  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n}",
+                ),
+                ConfigFile(
+                    host_id=h2_id,
+                    path="/etc/mysql/conf.d/utf8mb4.cnf",
+                    content="[mysqld]\ncharacter-set-server=utf8mb4\ncollation-server=utf8mb4_unicode_ci\nmax_connections=200",
+                ),
+            ])
+            await session.commit()
+
+        # 5. Seed Products (Web Client) trong MySQL nếu bảng đang trống
+        prod_res = await session.execute(select(Product).order_by(Product.id.asc()))
+        products = prod_res.scalars().all()
+        if not products:
+            p1 = Product(
+                name="Gói Cloud Server Enterprise NVMe",
+                category="Cloud Infrastructure",
+                price_vnd=4500000,
+                price_display="4.500.000 VNĐ/tháng",
+                stock_label="Sẵn sàng",
+                description="Máy chủ đám mây hiệu năng cao 16 vCPU, 64GB RAM, bảo vệ DDoS tiêu chuẩn.",
+            )
+            p2 = Product(
+                name="Chứng chỉ bảo mật SSL/TLS Wildcard Pro",
+                category="Security Certificate",
+                price_vnd=2800000,
+                price_display="2.800.000 VNĐ/năm",
+                stock_label="Sẵn sàng",
+                description="Mã hóa HTTPS chuẩn SHA-256 cho tên miền chính và không giới hạn Subdomain.",
+            )
+            p3 = Product(
+                name="Thiết bị Tường lửa Cứng Next-Gen Firewall",
+                category="Hardware Appliance",
+                price_vnd=38000000,
+                price_display="38.000.000 VNĐ",
+                stock_label="Còn 5 thiết bị",
+                description="Thiết bị tường lửa vật lý thông lượng 10Gbps tích hợp IPS cho doanh nghiệp.",
+            )
+            p4 = Product(
+                name="Dịch vụ Sao lưu Khôi phục Thảm họa (DR Backup)",
+                category="Disaster Recovery",
+                price_vnd=1900000,
+                price_display="1.900.000 VNĐ/tháng",
+                stock_label="Sẵn sàng",
+                description="Sao lưu Snapshot MySQL tự động hàng ngày kèm kiểm tra SHA-256, cam kết RPO < 15 phút.",
+            )
+            session.add_all([p1, p2, p3, p4])
+            await session.flush()
+            products = [p1, p2, p3, p4]
+            await session.commit()
+
+        # 6. Seed Orders (#101 của khachhang_an và #999 của vip_corp) trong MySQL nếu bảng đang trống
+        ord_check = await session.execute(select(Order).limit(1))
+        if not ord_check.scalars().first() and products:
+            u_an = user_map.get("khachhang_an")
+            u_vip = user_map.get("vip_corp")
+            session.add_all([
+                Order(
+                    id=101,
+                    user_id=u_an.id if u_an else None,
+                    product_id=products[0].id,
+                    customer_name="Nguyễn Văn An",
+                    product_name=products[0].name,
+                    quantity=1,
+                    total_display="4.500.000 VNĐ",
+                    status="Đã thanh toán",
+                    card_masked="4111-xxxx-xxxx-1234",
+                    is_sensitive=False,
+                ),
+                Order(
+                    id=999,
+                    user_id=u_vip.id if u_vip else None,
+                    product_id=products[2].id if len(products) > 2 else products[0].id,
+                    customer_name="[MẬT] Tập đoàn Tài chính Sao Việt (Khách hàng VIP)",
+                    product_name="Hợp đồng Thuê Hạ tầng Lõi & Cổng API Nội bộ",
+                    quantity=1,
+                    total_display="480.000.000 VNĐ",
+                    status="Đang vận hành (Dữ liệu hạn chế)",
+                    card_masked="5500-xxxx-xxxx-9999 | REF=VIP-CONTRACT-2026",
+                    is_sensitive=True,
+                ),
+            ])
+            await session.commit()
+
+        # 7. Ghi nhận 1 bản ghi AuditLog khởi tạo nếu bảng đang trống
+        audit_check = await session.execute(select(AuditLog).limit(1))
+        if not audit_check.scalars().first():
+            admin_u = user_map.get("admin")
+            session.add(
+                AuditLog(
+                    user_id=admin_u.id if admin_u else None,
+                    action=AuditAction.create,
+                    table_name="system_init",
+                    record_id=1,
+                    changes='{"event": "database_schema_v2_initialized", "tables": 22}',
+                    timestamp=datetime.now(timezone.utc),
+                )
+            )
+            await session.commit()
+
+
+@app.on_event("startup")
+async def on_startup():
+    """Khởi động ứng dụng: Kết nối MySQL 8.0, đồng bộ toàn bộ 22 bảng và nạp dữ liệu mẫu."""
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        await seed_initial_mysql_data()
+        logger.info("Đã kết nối cơ sở dữ liệu MySQL 8.0 và đồng bộ 22 bảng thành công.")
+    except Exception as exc:
+        logger.error("Không thể kết nối tới cơ sở dữ liệu khi khởi động: %s", exc)
+
+
+app.include_router(auth.router, prefix="/api/v1")
+app.include_router(assets.router, prefix="/api/v1")
+app.include_router(security.router, prefix="/api/v1")
+app.include_router(scanner.router, prefix="/api/v1")
+app.include_router(client_portal.router, prefix="/api/v1")
+app.include_router(dr.router, prefix="/api/v1")
+
+
+@app.get("/")
+async def root():
+    """Endpoint kiểm tra trạng thái hoạt động (Health Check) của dịch vụ Backend."""
+    return {
+        "status": "online",
+        "version": "2.0.0",
+        "database": "MySQL 8.0 (22 tables)",
+        "message": "IT Security Asset Management & Automated Incident Isolation API",
+        "docs_url": "/docs",
+    }

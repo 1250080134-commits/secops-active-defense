@@ -1,0 +1,194 @@
+import uuid
+import pytest
+import pytest_asyncio
+from httpx import AsyncClient, ASGITransport
+
+import main as app_main
+
+
+@pytest_asyncio.fixture(scope="session")
+async def client():
+    await app_main.on_startup()
+    transport = ASGITransport(app=app_main.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        yield ac
+    await app_main.engine.dispose()
+
+
+async def _login(ac: AsyncClient, username: str, password: str) -> str:
+    resp = await ac.post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert resp.status_code == 200, f"Login failed for {username}: {resp.text}"
+    return resp.json()["access_token"]
+
+
+@pytest.mark.asyncio
+async def test_unauthenticated_blocked_on_protected_endpoints(client: AsyncClient):
+    for path in (
+        "/api/v1/assets/hosts",
+        "/api/v1/security/alerts",
+        "/api/v1/security/blacklist",
+        "/api/v1/dr/snapshots",
+        "/api/v1/auth/users",
+        "/api/v1/auth/audit-logs",
+        "/api/v1/client/orders",
+    ):
+        resp = await client.get(path)
+        assert resp.status_code == 401, f"Expected 401 on {path}, got {resp.status_code}"
+
+
+@pytest.mark.asyncio
+async def test_public_register_blocks_privilege_escalation(client: AsyncClient):
+    suffix = uuid.uuid4().hex[:6]
+    # Cố tình tự đăng ký admin phải bị chặn 403
+    resp_admin = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": f"evil_{suffix}",
+            "email": f"evil_{suffix}@test.local",
+            "password": "Password123!",
+            "role": "admin",
+        },
+    )
+    assert resp_admin.status_code == 403
+
+    # Đăng ký customer công khai thành công
+    resp_cust = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": f"cust_{suffix}",
+            "email": f"cust_{suffix}@test.local",
+            "password": "Password123!",
+            "full_name": f"Khach Hang {suffix}",
+            "role": "customer",
+        },
+    )
+    assert resp_cust.status_code == 201
+    assert resp_cust.json()["user"]["role"] == "customer"
+
+
+@pytest.mark.asyncio
+async def test_rbac_viewer_and_customer_restrictions(client: AsyncClient):
+    viewer_token = await _login(client, "viewer", "viewer123")
+    viewer_hdr = {"Authorization": f"Bearer {viewer_token}"}
+
+    # Viewer được phép đọc dữ liệu SOC và Audit Logs
+    assert (await client.get("/api/v1/assets/hosts", headers=viewer_hdr)).status_code == 200
+    assert (await client.get("/api/v1/security/alerts", headers=viewer_hdr)).status_code == 200
+    assert (await client.get("/api/v1/auth/audit-logs", headers=viewer_hdr)).status_code == 200
+
+    # Viewer bị chặn 403 khi cố ghi / cô lập / quản lý user / rollback
+    assert (
+        await client.post(
+            "/api/v1/security/isolate",
+            headers=viewer_hdr,
+            json={"target": "198.51.100.77", "reason": "Viewer unauthorized test"},
+        )
+    ).status_code == 403
+    assert (await client.get("/api/v1/auth/users", headers=viewer_hdr)).status_code == 403
+    assert (await client.post("/api/v1/dr/rollback?snapshot_id=1", headers=viewer_hdr)).status_code == 403
+
+    # Customer bị chặn 403 ở toàn bộ SOC endpoints
+    cust_token = await _login(client, "khachhang_an", "client123")
+    cust_hdr = {"Authorization": f"Bearer {cust_token}"}
+    assert (await client.get("/api/v1/assets/hosts", headers=cust_hdr)).status_code == 403
+    assert (await client.get("/api/v1/security/alerts", headers=cust_hdr)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_client_portal_mysql_products_and_multiuser_orders(client: AsyncClient):
+    # Lấy sản phẩm từ MySQL products
+    prods_resp = await client.get("/api/v1/client/products")
+    assert prods_resp.status_code == 200
+    products = prods_resp.json()["products"]
+    assert len(products) >= 4
+
+    # Khách hàng thật đăng nhập và đặt đơn hàng thật lưu vào MySQL orders
+    cust_token = await _login(client, "khachhang_an", "client123")
+    cust_hdr = {"Authorization": f"Bearer {cust_token}"}
+
+    create_ord = await client.post(
+        "/api/v1/client/orders",
+        headers=cust_hdr,
+        json={"product_id": products[0]["id"], "quantity": 2, "note": "E2E Pytest Order"},
+    )
+    assert create_ord.status_code == 201
+    created = create_ord.json()
+    assert created["owner_username"] == "khachhang_an"
+    assert created["quantity"] == 2
+
+    # Xem danh sách đơn hàng của chính mình
+    my_ords = await client.get("/api/v1/client/orders", headers=cust_hdr)
+    assert my_ords.status_code == 200
+    order_ids = [o["order_id"] for o in my_ords.json()["orders"]]
+    assert created["order_id"] in order_ids
+    assert 999 not in order_ids  # Không lẫn đơn VIP của vip_corp
+
+
+@pytest.mark.asyncio
+async def test_admin_cmdb_crud_and_real_dr_backup_rollback(client: AsyncClient):
+    admin_token = await _login(client, "admin", "admin123")
+    admin_hdr = {"Authorization": f"Bearer {admin_token}"}
+    analyst_token = await _login(client, "dev_sec", "dev123")
+    analyst_hdr = {"Authorization": f"Bearer {analyst_token}"}
+
+    # 1. Admin xem danh sách Users (5+ người dùng đa vai trò)
+    users_resp = await client.get("/api/v1/auth/users", headers=admin_hdr)
+    assert users_resp.status_code == 200
+    assert len(users_resp.json()) >= 5
+
+    # 2. Analyst không được vào /auth/users hoặc /dr/rollback (chỉ Admin)
+    assert (await client.get("/api/v1/auth/users", headers=analyst_hdr)).status_code == 403
+
+    # 3. CRUD Host (Tạo -> Xóa) & kiểm tra IPAM + ConfigFiles
+    suffix = uuid.uuid4().hex[:5]
+    host_create = await client.post(
+        "/api/v1/assets/hosts",
+        headers=analyst_hdr,
+        json={"hostname": f"test-node-{suffix}", "ip_address": f"10.99.{int(suffix[:2], 16) % 200 + 1}.10"},
+    )
+    assert host_create.status_code == 201
+    new_host_id = host_create.json()["id"]
+    assert (await client.delete(f"/api/v1/assets/hosts/{new_host_id}", headers=analyst_hdr)).status_code == 200
+
+    assert len((await client.get("/api/v1/assets/ip-allocations", headers=analyst_hdr)).json()) >= 1
+    assert len((await client.get("/api/v1/assets/config-files", headers=analyst_hdr)).json()) >= 1
+
+    # 4. Tạo Snapshot MySQL thật + kiểm tra size_bytes > 0 + chạy Rollback thật (Admin only)
+    hosts = (await client.get("/api/v1/assets/hosts", headers=admin_hdr)).json()
+    snap_resp = await client.post(
+        "/api/v1/dr/snapshots",
+        headers=analyst_hdr,
+        json={"host_id": hosts[0]["id"], "snapshot_type": "full"},
+    )
+    assert snap_resp.status_code == 201, snap_resp.text
+    snap = snap_resp.json()
+    assert snap["size_bytes"] > 500
+    assert len(snap["checksum"]) == 64
+
+    # Analyst bị chặn 403 khi rollback
+    assert (
+        await client.post(f"/api/v1/dr/rollback?snapshot_id={snap['id']}", headers=analyst_hdr)
+    ).status_code == 403
+
+    # Admin rollback thành công & ghi nhận bảng restore_operations
+    rb_resp = await client.post(f"/api/v1/dr/rollback?snapshot_id={snap['id']}", headers=admin_hdr)
+    assert rb_resp.status_code == 200, rb_resp.text
+    assert rb_resp.json()["status"] == "success"
+
+    restores = (await client.get("/api/v1/dr/restores", headers=admin_hdr)).json()
+    assert len(restores) >= 1
+
+    # 5. Kiểm tra Scanner báo UNREACHABLE trung thực thay vì bịa VULNERABLE khi cổng không mở
+    scan_resp = await client.post(
+        "/api/v1/scanner/run",
+        headers=analyst_hdr,
+        json={"target_url": "http://127.0.0.1:19999", "scan_type": "sensitive_files", "auto_create_ticket": False},
+    )
+    assert scan_resp.status_code == 200
+    findings = scan_resp.json()["findings"]
+    assert all(f["status"] == "UNREACHABLE" for f in findings)
+    assert scan_resp.json()["cvss_score"] == "0.0"
+
+    # 6. Kiểm tra Audit Logs có dữ liệu thực từ các hành động trên
+    audits = (await client.get("/api/v1/auth/audit-logs?limit=20", headers=admin_hdr)).json()
+    assert len(audits) >= 3

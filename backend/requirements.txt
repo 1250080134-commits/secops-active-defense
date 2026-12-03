@@ -1,0 +1,18 @@
+# Các thư viện cốt lõi cho Backend FastAPI & Bất đồng bộ (Async)
+fastapi>=0.115.0
+uvicorn>=0.31.0
+pydantic>=2.9.2
+python-dotenv>=1.0.1
+
+# Cơ sở dữ liệu MySQL / MariaDB (và tương thích PostgreSQL) & SQLAlchemy ORM bất đồng bộ
+sqlalchemy[asyncio]>=2.0.35
+aiomysql>=0.2.0
+pymysql>=1.1.0
+cryptography>=42.0.0
+asyncpg>=0.30.0
+alembic>=1.13.3
+
+# Bảo mật & Tiện ích kiểm thử
+httpx>=0.27.2
+pytest>=8.3.3
+pytest-asyncio>=0.24.0

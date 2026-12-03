@@ -1,0 +1,10 @@
+/* Nhập các chỉ thị cơ bản của TailwindCSS */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Thiết lập nền tối mặc định cho toàn bộ trang quản trị */
+body {
+  background-color: #020617;
+  color: #f1f5f9;
+}

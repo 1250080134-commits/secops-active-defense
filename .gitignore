@@ -1,0 +1,37 @@
+# Môi trường ảo Python và bộ nhớ đệm
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# Biến môi trường bảo mật
+.env
+backend/.env
+frontend/.env
+
+# Nhật ký thực thi tự động hóa & bản sao lưu cục bộ
+automation/logs/*.log
+automation/logs/*.conf
+automation/backups/*.sql
+automation/backups/*.sha256
+automation/backups/*.json
+.pytest_cache/
+
+# Loại bỏ toàn bộ thư mục tài liệu báo cáo và file nén khỏi Git repo triển khai (chỉ đẩy code)
+docs/
+*.docx
+*.pdf
+*.zip
+
+# Thư mục phụ thuộc và bản dựng Frontend (React + Vite)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Tệp cấu hình trình soạn thảo (IDE)
+.vscode/
+.idea/
+*.swp
+*.swo

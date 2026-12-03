@@ -1,0 +1,57 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: secops-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-a621176A}
+      MYSQL_DATABASE: secops_db
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/schema_mysql.sql:/docker-entrypoint-initdb.d/01_schema_mysql.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: secops-backend
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    environment:
+      DATABASE_URL: mysql+aiomysql://root:${MYSQL_ROOT_PASSWORD:-a621176A}@mysql:3306/secops_db?charset=utf8mb4
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-secops-active-defense-jwt-secret-key-2026-hcmunre}
+      SENSOR_API_KEY: ${SENSOR_API_KEY:-secops-ids-sensor-key-2026}
+      AUTO_ISOLATION_RISK_THRESHOLD: ${AUTO_ISOLATION_RISK_THRESHOLD:-85}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CORS_ALLOWED_ORIGIN_REGEX: ${CORS_ALLOWED_ORIGIN_REGEX:-^https://.*\.trycloudflare\.com$}
+    volumes:
+      - ./automation/backups:/app/automation/backups
+      - ./automation/logs:/app/automation/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: secops-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+volumes:
+  mysql_data:
