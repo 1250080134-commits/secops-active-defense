@@ -98,32 +98,48 @@ async def _call_gemini_soc_copilot(
     if not api_key:
         return None
 
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model_name = (os.getenv("GEMINI_MODEL") or "gemini-3.8-flash").strip()
     system_instruction = (
         "Bạn là Trợ lý Kỹ sư An ninh SOC (SOC AI Copilot) của hệ thống SecOps Active Defense. "
-        "CHỈ dựa trên dữ liệu telemetry thực tế từ MySQL bên dưới để phân tích ngắn gọn, súc tích, chuẩn thuật ngữ SOC/OWASP/CVSS bằng tiếng Việt (tối đa 8 dòng bullet). "
+        "CHỈ dựa trên dữ liệu telemetry thực tế từ MySQL bên dưới để phân tích ngắn gọn, súc tích, chuẩn thuật ngữ SOC/OWASP/CVSS bằng tiếng Việt thuần văn bản "
+        "(dùng dấu chấm đầu dòng •, KHÔNG dùng ký tự Markdown ** hay backtick, tối đa 8 dòng). "
         "Tuyệt đối không bịa IP hay số liệu không có trong ngữ cảnh; luôn kết thúc bằng khuyến nghị hành động rõ ràng.\n\n"
         f"NGƯỜI ĐANG VẬN HÀNH: {current_user.full_name or current_user.username} (Vai trò: {current_user.role})\n"
         f"DỮ LIỆU TELEMETRY MYSQL HIỆN TẠI:\n{context_summary}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     body = {
-        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
         "contents": [{"role": "user", "parts": [{"text": message}]}],
-        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 450},
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 900},
     }
-    try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.post(url, params={"key": api_key}, json=body)
-            if resp.status_code == 200:
-                data = resp.json()
-                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                text = "".join(part.get("text", "") for part in parts).strip()
-                if text:
-                    return text
-    except Exception as exc:
-        logger.warning("SOC Copilot Gemini fallback sang MySQL Analyzer: %s", exc)
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    candidate_models = list(
+        dict.fromkeys([model_name, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+    )
+    async with httpx.AsyncClient() as client:
+        for idx, mdl in enumerate(candidate_models):
+            timeout_sec = 5.5 if idx == 0 and len(candidate_models) > 1 else 10.0
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
+            try:
+                resp = await client.post(url, headers=headers, json=body, timeout=timeout_sec)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    text = "".join(
+                        part.get("text", "") for part in parts if not part.get("thought")
+                    ).strip()
+                    if text:
+                        return text
+                elif resp.status_code in (404, 429, 500, 503):
+                    logger.info("SOC Copilot Gemini (%s) tạm bận (%s), chuyển model dự phòng...", mdl, resp.status_code)
+                    continue
+                else:
+                    logger.warning("SOC Copilot Gemini (%s) trả về mã %s", mdl, resp.status_code)
+                    break
+            except Exception as exc:
+                logger.warning("SOC Copilot Gemini (%s) lỗi/timeout (%s), thử model dự phòng...", mdl, exc)
+                continue
     return None
 
 
@@ -218,8 +234,9 @@ async def generate_soc_copilot_response(
     # Ưu tiên gọi Gemini AI nếu có GEMINI_API_KEY
     ai_reply = await _call_gemini_soc_copilot(msg_clean, context_summary, current_user)
     if ai_reply:
+        ai_clean = re.sub(r"\*\*(.*?)\*\*", r"\1", ai_reply).replace("`", "")
         return {
-            "reply": ai_reply,
+            "reply": ai_clean,
             "engine": "gemini_ai",
             "metrics": metrics,
             "recommended_actions": recommended_actions[:3],

@@ -51,7 +51,7 @@ CHÍNH SÁCH & THÔNG TIN VẬN HÀNH CLOUDVIET ENTERPRISE:
 """
 
 TOPIC_KEYWORDS: List[Tuple[Tuple[str, ...], Tuple[str, ...]]] = [
-    (("ddos", "waf", "sqli", "xss", "chống tấn công", "owasp", "vá ảo", "bảo mật web"), ("WAF", "Bảo mật Web")),
+    (("ddos", "waf", "sqli", "xss", "chống tấn công", "owasp", "vá ảo", "bảo mật web", "bot"), ("WAF", "Bảo mật Web")),
     (("ssl", "tls", "https", "chứng chỉ", "mã hóa", "tên miền", "ổ khóa"), ("SSL", "Chứng chỉ Bảo mật")),
     (("backup", "sao lưu", "khôi phục", "phục hồi", "snapshot", "dr", "rpo"), ("Sao lưu", "Sao lưu & Phục hồi")),
     (("database", "mysql", "csdl", "cơ sở dữ liệu", "cluster", "ha", "dự phòng"), ("MySQL", "Cơ sở Dữ liệu")),
@@ -191,9 +191,9 @@ async def _call_gemini_advisor(
     if not api_key:
         return None
 
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model_name = (os.getenv("GEMINI_MODEL") or "gemini-3.8-flash").strip()
     catalog_lines = "\n".join(
-        f"- [ID {p.id}] {p.name} | Danh mục: {p.category} | Giá: {p.price_display} | Quyền lợi: {p.description}"
+        f"- {p.name} | Danh mục: {p.category} | Giá: {p.price_display} | Quyền lợi: {p.description}"
         for p in products
     )
     user_context = ""
@@ -205,7 +205,8 @@ async def _call_gemini_advisor(
         "Bạn là Chuyên viên Tư vấn Khách hàng của CloudViet Enterprise. "
         "Hãy trả lời tự nhiên, rõ ràng, giải đáp thẳng mọi thắc mắc của người mua (thanh toán, VAT, triển khai, bảo hành, so sánh gói, tư vấn theo quy mô doanh nghiệp) "
         "dựa đúng theo danh mục dịch vụ MySQL và chính sách vận hành bên dưới. "
-        "Trả lời súc tích bằng tiếng Việt (tối đa 6 câu hoặc vài gạch đầu dòng ngắn gọn), tuyệt đối không bịa gói không có trong danh mục và không tiết lộ thông tin nội bộ hệ thống.\n\n"
+        "Trả lời súc tích bằng tiếng Việt thuần văn bản (dùng dấu chấm đầu dòng •, KHÔNG dùng ký tự Markdown ** hay [ID], tối đa 6 câu), "
+        "tuyệt đối không bịa gói không có trong danh mục và không tiết lộ thông tin nội bộ hệ thống.\n\n"
         f"{BUSINESS_FAQ_KNOWLEDGE}\n"
         f"DANH MỤC DỊCH VỤ HIỆN CÓ TRONG MYSQL:\n{catalog_lines}{user_context}"
     )
@@ -219,23 +220,38 @@ async def _call_gemini_advisor(
         contents.append({"role": g_role, "parts": [{"text": t_text[:500]}]})
     contents.append({"role": "user", "parts": [{"text": message}]})
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     body = {
-        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.45, "maxOutputTokens": 500},
+        "generationConfig": {"temperature": 0.45, "maxOutputTokens": 900},
     }
-    try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.post(url, params={"key": api_key}, json=body)
-            if resp.status_code == 200:
-                data = resp.json()
-                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                text = "".join(part.get("text", "") for part in parts).strip()
-                if text:
-                    return text
-    except Exception as exc:
-        logger.warning("Gemini API fallback sang Smart MySQL Advisor: %s", exc)
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    candidate_models = list(
+        dict.fromkeys([model_name, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+    )
+    async with httpx.AsyncClient() as client:
+        for idx, mdl in enumerate(candidate_models):
+            timeout_sec = 5.5 if idx == 0 and len(candidate_models) > 1 else 10.0
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
+            try:
+                resp = await client.post(url, headers=headers, json=body, timeout=timeout_sec)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    text = "".join(
+                        part.get("text", "") for part in parts if not part.get("thought")
+                    ).strip()
+                    if text:
+                        return text
+                elif resp.status_code in (404, 429, 500, 503):
+                    logger.info("Gemini (%s) tạm bận/không khả dụng (%s), chuyển model dự phòng...", mdl, resp.status_code)
+                    continue
+                else:
+                    logger.warning("Gemini API (%s) trả về mã %s", mdl, resp.status_code)
+                    break
+            except Exception as exc:
+                logger.warning("Gemini (%s) lỗi kết nối/timeout (%s), thử model dự phòng...", mdl, exc)
+                continue
     return None
 
 
@@ -260,9 +276,17 @@ async def generate_chatbot_response(
     # 1. Thử gọi Gemini AI đa lượt (nếu đã cấu hình GEMINI_API_KEY)
     ai_reply = await _call_gemini_advisor(message, products, user_orders, current_user, history_list)
     if ai_reply:
-        attach_products = [] if is_pure_faq else [_serialize_product(p) for p in recommended[:3]]
+        ai_clean = re.sub(r"\*\*(.*?)\*\*", r"\1", ai_reply)
+        ai_lower = ai_clean.lower()
+        mentioned = [p for p in products if p.name.lower() in ai_lower]
+        if is_pure_faq and not mentioned:
+            attach_products = []
+        elif mentioned:
+            attach_products = [_serialize_product(p) for p in mentioned[:3]]
+        else:
+            attach_products = [_serialize_product(p) for p in recommended[:3]]
         return {
-            "reply": ai_reply,
+            "reply": ai_clean,
             "engine": "gemini_ai",
             "blocked_prompt_injection": False,
             "recommended_products": attach_products,
