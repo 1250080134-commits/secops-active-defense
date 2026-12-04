@@ -9,6 +9,7 @@ import {
   createClientOrder,
   fetchClientOrder,
 } from '../services/api';
+import ChatAdvisorWidget from '../components/ChatAdvisorWidget';
 
 const parseVndAmount = (display) => {
   if (!display) return 0;
@@ -871,6 +872,16 @@ const ClientPortal = ({ onSwitchToSoc }) => {
           </a>
         </div>
       </footer>
+
+      {/* Chatbot Tư vấn Gói Dịch vụ nổi (chỉ hiện khi IP chưa bị chặn) */}
+      {!accessStatus.is_blocked && (
+        <ChatAdvisorWidget
+          clientUser={clientUser}
+          onOrderProduct={handlePlaceOrder}
+          orderingProductId={orderingProductId}
+          onWafBlocked={checkStatusAndProducts}
+        />
+      )}
 
       {/* Modal Đăng nhập / Đăng ký Khách hàng */}
       {showAuthModal && (

@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,7 @@ from app.models import (
 )
 from app.schemas import OrderCreate
 from app.services.security import async_isolate_compromised_asset
+from app.services.chatbot_advisor import detect_prompt_injection, generate_chatbot_response
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/client", tags=["client-web-portal"])
@@ -441,3 +443,142 @@ async def check_exposed_git(
         "warning": "CẢNH BÁO CẤU HÌNH: Endpoint mô phỏng /.git/config đang mở khi chưa bật Virtual Patch!",
         "content": "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://git.example.local/client-portal.git",
     }
+
+
+class ChatbotQueryRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500, description="Câu hỏi tư vấn dịch vụ của khách hàng")
+
+
+@router.post("/chatbot")
+async def client_service_chatbot(
+    payload: ChatbotQueryRequest,
+    request: Request,
+    client_ip: Optional[str] = Query(None),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Trợ lý Tư vấn Dịch vụ CloudViet (Hybrid Gemini AI + Smart MySQL Advisor):
+    - Truy vấn danh mục `products` (và `orders` của chính khách hàng nếu đã đăng nhập).
+    - Tích hợp bảo vệ 2 lớp: WAF chặn SQLi/XSS/Path Traversal (tự động cô lập IP)
+      và bộ lọc OWASP LLM01 chặn Prompt Injection (gửi cảnh báo High về SOC Dashboard).
+    """
+    ip_addr = extract_client_ip(request, client_ip)
+    bl = await _check_if_ip_blocked(db, ip_addr)
+    if bl:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Địa chỉ IP {ip_addr} đã bị phong tỏa bởi hệ thống bảo vệ! Lý do: {bl.reason}",
+        )
+
+    msg_clean = payload.message.strip()
+    msg_lower = msg_clean.lower()
+
+    # Lớp 1: Kiểm tra chữ ký WAF (SQLi, XSS, Path Traversal) ngay trong ô Chat
+    for pattern, rule_name, cvss_score, cvss_vec in WAF_FILTER_RULES:
+        if pattern in msg_lower:
+            db.add(
+                AccessLog(
+                    source_ip=ip_addr,
+                    destination_ip="192.168.10.10",
+                    port=8000,
+                    protocol="HTTP",
+                    action=ActionEnum.deny,
+                    message=f"[CHATBOT-WAF] Blocked '{msg_clean[:120]}' ({rule_name})",
+                )
+            )
+            alert = SecurityAlert(
+                alert_type=f"Chatbot WAF Alert: {rule_name}",
+                severity=AlertSeverity.critical,
+                description=f"WAF chặn payload độc hại ({rule_name}) gửi vào ô Chatbot từ IP {ip_addr}: {msg_clean[:150]}",
+                source_ip=ip_addr,
+                destination_ip="192.168.10.10",
+                cvss_score=cvss_score,
+                cvss_vector=cvss_vec,
+                timestamp=datetime.now(timezone.utc),
+                is_resolved=False,
+            )
+            db.add(alert)
+            await db.flush()
+
+            if ip_addr not in ("127.0.0.1", "::1"):
+                await async_isolate_compromised_asset(
+                    target=ip_addr,
+                    reason=f"Chatbot Auto-Defense: {rule_name}",
+                )
+                existing_bl = await _check_if_ip_blocked(db, ip_addr)
+                if not existing_bl:
+                    db.add(
+                        FirewallBlacklist(
+                            ip_address=ip_addr,
+                            reason=f"Tự động khóa do chèn {rule_name} vào Chatbot (Cảnh báo #{alert.id})",
+                            added_at=datetime.now(timezone.utc),
+                        )
+                    )
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"WAF phát hiện nội dung vi phạm [{rule_name}] trên Chatbot! IP {ip_addr} đã được ghi nhận và xử lý bởi SOC.",
+            )
+
+    # Lớp 2: Phát hiện tấn công Prompt Injection (OWASP LLM01)
+    pi_match = detect_prompt_injection(msg_clean)
+    if pi_match:
+        db.add(
+            AccessLog(
+                source_ip=ip_addr,
+                destination_ip="192.168.10.10",
+                port=8000,
+                protocol="HTTP",
+                action=ActionEnum.deny,
+                message=f"[CHATBOT-LLM01] Blocked prompt injection pattern '{pi_match}'",
+            )
+        )
+        db.add(
+            SecurityAlert(
+                alert_type="OWASP LLM01 - Chatbot Prompt Injection",
+                severity=AlertSeverity.high,
+                description=(
+                    f"Phát hiện hành vi Prompt Injection ('{pi_match}') vào Trợ lý Tư vấn từ IP {ip_addr}: "
+                    f"\"{msg_clean[:150]}\""
+                ),
+                source_ip=ip_addr,
+                destination_ip="192.168.10.10",
+                cvss_score="7.5",
+                cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                timestamp=datetime.now(timezone.utc),
+                is_resolved=False,
+            )
+        )
+        await db.commit()
+        return {
+            "reply": (
+                "🛡️ Yêu cầu này đã bị bộ lọc an ninh từ chối do chứa mẫu Prompt Injection. "
+                "Mình chỉ hỗ trợ tư vấn danh mục gói dịch vụ và đơn hàng hợp lệ của bạn trên CloudViet Enterprise."
+            ),
+            "engine": "security_guard_llm01",
+            "blocked_prompt_injection": True,
+            "recommended_products": [],
+            "quick_replies": ["Gói dưới 3 triệu", "Chống DDoS & WAF", "Sao lưu & Phục hồi"],
+        }
+
+    # Truy vấn danh mục sản phẩm thật từ MySQL (và đơn hàng của khách nếu đã đăng nhập)
+    prod_res = await db.execute(select(Product).where(Product.is_active.is_(True)).order_by(Product.id.asc()))
+    products = prod_res.scalars().all()
+
+    user_orders: List[Order] = []
+    if current_user:
+        ord_res = await db.execute(
+            select(Order)
+            .where(Order.user_id == current_user.id)
+            .order_by(desc(Order.created_at), desc(Order.id))
+            .limit(10)
+        )
+        user_orders = ord_res.scalars().all()
+
+    return await generate_chatbot_response(
+        message=msg_clean,
+        products=products,
+        user_orders=user_orders,
+        current_user=current_user,
+    )

@@ -26,6 +26,7 @@ import {
 import AssetsCmdbPanel from '../components/AssetsCmdbPanel';
 import DisasterRecoveryPanel from '../components/DisasterRecoveryPanel';
 import UsersAuditPanel from '../components/UsersAuditPanel';
+import SocCopilotWidget from '../components/SocCopilotWidget';
 
 const getSeverityBadgeClass = (severity) => {
   switch ((severity || '').toLowerCase()) {
@@ -1089,6 +1090,17 @@ const Dashboard = ({ onSwitchToClient }) => {
           />
         )}
       </div>
+
+      {/* Trợ lý Phân tích & Tóm tắt Log SOC (chỉ hiển thị cho nhân sự SOC đã xác thực) */}
+      {isSocStaff && (
+        <SocCopilotWidget
+          currentUser={currentUser}
+          canModifySecurity={canModifySecurity}
+          onIsolateTarget={handleIsolateTarget}
+          onUnisolateTarget={handleUnisolateTarget}
+          onToggleVirtualPatch={handleTogglePatch}
+        />
+      )}
     </div>
   );
 };

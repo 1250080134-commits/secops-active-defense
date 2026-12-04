@@ -25,15 +25,18 @@ from app.models import (
     User,
     Host,
     SecurityAlert,
+    AccessLog,
     FirewallBlacklist,
     Incident,
     IncidentSeverity,
     IncidentStatus,
     RemediationTicket,
     VirtualPatchRule,
+    BackupSnapshot,
     LoginAttempt,
     AuditAction,
 )
+from app.services.soc_copilot import generate_soc_copilot_response
 from app.schemas import (
     SecurityAlertCreate,
     SecurityAlertResponse,
@@ -938,3 +941,50 @@ async def resolve_remediation_ticket(
     )
     await db.commit()
     return {"id": ticket.id, "ticket_id": ticket.ticket_id, "status": ticket.status}
+
+
+class SocCopilotQueryRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=600, description="Câu hỏi phân tích hoặc yêu cầu tóm tắt log SOC")
+
+
+@router.post("/copilot")
+async def soc_ai_copilot(
+    payload: SocCopilotQueryRequest,
+    current_user: User = Depends(require_roles("admin", "analyst", "viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    [ADMIN / ANALYST / VIEWER] Trợ lý Phân tích & Tóm tắt Log SOC (SOC Copilot).
+    Truy vấn dữ liệu thời gian thực từ MySQL (cảnh báo, access_logs, blacklist, virtual_patches, tickets, DR snapshots)
+    để tóm tắt tình hình an ninh, điều tra IP nguồn và đề xuất Playbook xử lý sự cố.
+    Tài khoản `customer` bị chặn 403 tuyệt đối.
+    """
+    alerts = (
+        await db.execute(select(SecurityAlert).order_by(desc(SecurityAlert.timestamp), desc(SecurityAlert.id)).limit(50))
+    ).scalars().all()
+    access_logs = (
+        await db.execute(select(AccessLog).order_by(desc(AccessLog.timestamp), desc(AccessLog.id)).limit(50))
+    ).scalars().all()
+    blacklist = (
+        await db.execute(select(FirewallBlacklist).order_by(desc(FirewallBlacklist.added_at)).limit(50))
+    ).scalars().all()
+    virtual_patches = (
+        await db.execute(select(VirtualPatchRule).order_by(desc(VirtualPatchRule.created_at)).limit(30))
+    ).scalars().all()
+    tickets = (
+        await db.execute(select(RemediationTicket).order_by(desc(RemediationTicket.created_at)).limit(30))
+    ).scalars().all()
+    snapshots = (
+        await db.execute(select(BackupSnapshot).order_by(desc(BackupSnapshot.created_at)).limit(15))
+    ).scalars().all()
+
+    return await generate_soc_copilot_response(
+        message=payload.message,
+        alerts=alerts,
+        access_logs=access_logs,
+        blacklist=blacklist,
+        virtual_patches=virtual_patches,
+        tickets=tickets,
+        snapshots=snapshots,
+        current_user=current_user,
+    )

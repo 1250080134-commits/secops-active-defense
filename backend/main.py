@@ -312,76 +312,86 @@ async def seed_initial_mysql_data():
             ])
             await session.commit()
 
-        # 5. Seed đầy đủ 8 gói dịch vụ chuẩn cho Cổng Khách hàng (idempotent theo tên dịch vụ)
+        # 5. Đồng bộ 8 gói dịch vụ chuẩn cho Cổng Khách hàng (tự động cập nhật bản cũ trên MySQL/Azure)
         seed_products = [
             (
-                "Gói Cloud Server Enterprise NVMe",
-                "Cloud Infrastructure",
+                ("Gói Cloud Server Enterprise NVMe",),
+                "Máy chủ Cloud Doanh nghiệp NVMe",
+                "Hạ tầng Cloud",
                 4500000,
                 "4.500.000 VNĐ/tháng",
                 "Sẵn sàng",
-                "Máy chủ đám mây hiệu năng cao 16 vCPU, 64GB RAM, ổ cứng NVMe Enterprise và chống DDoS tiêu chuẩn.",
+                "Cung cấp 16 vCPU, 64GB RAM, 500GB SSD NVMe tốc độ cao, 1 IP tĩnh riêng, băng thông không giới hạn, chống DDoS cơ bản và cam kết Uptime 99.99%.",
             ),
             (
-                "Chứng chỉ bảo mật SSL/TLS Wildcard Pro",
-                "Security Certificate",
+                ("Chứng chỉ bảo mật SSL/TLS Wildcard Pro",),
+                "Chứng chỉ Bảo mật SSL/TLS Wildcard",
+                "Chứng chỉ Bảo mật",
                 2800000,
                 "2.800.000 VNĐ/năm",
                 "Sẵn sàng",
-                "Mã hóa HTTPS chuẩn SHA-256 cho tên miền chính và không giới hạn tên miền phụ (Subdomain).",
+                "Cấp phát chứng chỉ HTTPS mã hóa 256-bit cho 1 tên miền chính và không giới hạn tên miền phụ (*.domain.vn), hỗ trợ cài đặt miễn phí và tự động gia hạn.",
             ),
             (
-                "Thiết bị Tường lửa Cứng Next-Gen Firewall",
-                "Hardware Appliance",
+                ("Thiết bị Tường lửa Cứng Next-Gen Firewall",),
+                "Thiết bị Tường lửa Thế hệ mới (NGFW)",
+                "Thiết bị Mạng",
                 38000000,
                 "38.000.000 VNĐ",
                 "Còn 5 thiết bị",
-                "Thiết bị tường lửa vật lý thông lượng 10Gbps tích hợp IPS/IDS cho hạ tầng doanh nghiệp.",
+                "Bàn giao thiết bị tường lửa vật lý băng thông 10Gbps tích hợp lọc gói tin sâu, ngăn chặn xâm nhập IPS/IDS, VPN cho 200 nhân sự và bảo hành tận nơi 36 tháng.",
             ),
             (
-                "Dịch vụ Sao lưu Khôi phục Thảm họa (DR Backup)",
-                "Disaster Recovery",
+                ("Dịch vụ Sao lưu Khôi phục Thảm họa (DR Backup)",),
+                "Dịch vụ Sao lưu & Khôi phục Dữ liệu (Cloud Backup)",
+                "Sao lưu & Phục hồi",
                 1900000,
                 "1.900.000 VNĐ/tháng",
                 "Sẵn sàng",
-                "Sao lưu Snapshot tự động hàng ngày kèm kiểm tra toàn vẹn SHA-256, cam kết RPO dưới 15 phút.",
+                "Cung cấp 1TB lưu trữ độc lập, tự động sao lưu CSDL & máy chủ hàng ngày kèm mã kiểm tra toàn vẹn SHA-256, lưu giữ 30 bản gần nhất và phục hồi sự cố trong 15 phút.",
             ),
             (
-                "Gói Cloud WAF & Chống DDoS L7 Enterprise",
-                "Web Security",
+                ("Gói Cloud WAF & Chống DDoS L7 Enterprise",),
+                "Tường lửa Ứng dụng Web (WAF) & Chống DDoS",
+                "Bảo mật Web",
                 3200000,
                 "3.200.000 VNĐ/tháng",
                 "Sẵn sàng",
-                "Tường lửa ứng dụng Web bảo vệ OWASP Top 10, hỗ trợ Vá lỗ hổng ảo (Virtual Patching) tức thời.",
+                "Bảo vệ tối đa 5 Website/API khỏi SQL Injection, XSS, bot tấn công DDoS tầng ứng dụng và hỗ trợ bật Vá ảo (Virtual Patching) khóa lỗ hổng trong 5 phút.",
             ),
             (
-                "Dịch vụ Giám sát SOC 24/7 & Cảnh báo SIEM",
-                "Managed SOC",
+                ("Dịch vụ Giám sát SOC 24/7 & Cảnh báo SIEM",),
+                "Dịch vụ Giám sát An ninh SOC 24/7",
+                "Vận hành SOC",
                 6500000,
                 "6.500.000 VNĐ/tháng",
                 "Sẵn sàng",
-                "Giám sát an ninh 24/7, chấm điểm lỗ hổng chuẩn CVSS v3.1 và cô lập tự động khi phát hiện xâm nhập.",
+                "Kỹ sư an ninh theo dõi hệ thống 24/7 cho tối đa 20 máy chủ, cảnh báo tức thời theo thang điểm CVSS v3.1, tự động cô lập IP tấn công và gửi báo cáo sự cố hàng tháng.",
             ),
             (
-                "Máy chủ Cơ sở Dữ liệu MySQL HA Cluster",
-                "Managed Database",
+                ("Máy chủ Cơ sở Dữ liệu MySQL HA Cluster",),
+                "Cụm Cơ sở Dữ liệu MySQL Dự phòng (HA)",
+                "Cơ sở Dữ liệu",
                 5200000,
                 "5.200.000 VNĐ/tháng",
                 "Sẵn sàng",
-                "Cụm MySQL 8.0 dự phòng sẵn sàng cao (Active-Standby), tự động chuyển đổi dự phòng và mã hóa TLS.",
+                "Triển khai cụm 2 máy chủ MySQL 8.0 chạy song song (Chính – Dự phòng), 8 vCPU, 32GB RAM/nút, tự động chuyển mạch khi gặp lỗi, mã hóa kết nối TLS và tối ưu truy vấn.",
             ),
             (
-                "Gói Đánh giá An ninh & Pentest Web/API",
-                "Security Audit",
+                ("Gói Đánh giá An ninh & Pentest Web/API",),
+                "Dịch vụ Kiểm thử & Đánh giá Bảo mật Web/API",
+                "Kiểm định Bảo mật",
                 12000000,
                 "12.000.000 VNĐ/gói",
                 "Đặt lịch ngay",
-                "Kiểm thử xâm nhập chuyên sâu ứng dụng Web/REST API theo chuẩn OWASP, kèm báo cáo khắc phục chi tiết.",
+                "Rà soát toàn diện 1 ứng dụng Web/API theo chuẩn OWASP, kiểm thử xâm nhập thủ công, bàn giao báo cáo phân tích lỗ hổng kèm hướng dẫn vá lỗi và kiểm tra lại miễn phí 1 lần.",
             ),
         ]
         product_map = {}
-        for pname, pcat, pvnd, pdisp, pstock, pdesc in seed_products:
-            p_res = await session.execute(select(Product).where(Product.name == pname))
+        legacy_to_new_name = {}
+        for legacy_names, pname, pcat, pvnd, pdisp, pstock, pdesc in seed_products:
+            match_names = [pname, *legacy_names]
+            p_res = await session.execute(select(Product).where(Product.name.in_(match_names)))
             prod = p_res.scalars().first()
             if not prod:
                 prod = Product(
@@ -394,21 +404,31 @@ async def seed_initial_mysql_data():
                 )
                 session.add(prod)
                 await session.flush()
+            else:
+                prod.name = pname
+                prod.category = pcat
+                prod.price_vnd = pvnd
+                prod.price_display = pdisp
+                prod.stock_label = pstock
+                prod.description = pdesc
             product_map[pname] = prod
+            for old_n in legacy_names:
+                legacy_to_new_name[old_n] = pname
         await session.commit()
 
         # 6. Seed bộ đơn hàng chuẩn gắn đúng chủ sở hữu khách hàng trong MySQL (idempotent theo order ID)
         seed_orders = [
-            (101, "khachhang_an", "Gói Cloud Server Enterprise NVMe", "Nguyễn Văn An", 1, "4.500.000 VNĐ", "Đã thanh toán", "4111-xxxx-xxxx-1234", False),
-            (102, "khachhang_an", "Chứng chỉ bảo mật SSL/TLS Wildcard Pro", "Nguyễn Văn An", 1, "2.800.000 VNĐ", "Đang kích hoạt", "4111-xxxx-xxxx-1234", False),
-            (103, "minhthu_corp", "Gói Cloud WAF & Chống DDoS L7 Enterprise", "Phạm Minh Thư (TechNova)", 2, "6.400.000 VNĐ", "Đã thanh toán", "4242-xxxx-xxxx-5678", False),
-            (104, "hoangnam_it", "Máy chủ Cơ sở Dữ liệu MySQL HA Cluster", "Võ Hoàng Nam (SaigonLog)", 1, "5.200.000 VNĐ", "Đã xác nhận", "5105-xxxx-xxxx-8812", False),
-            (105, "lananh_dev", "Dịch vụ Sao lưu Khôi phục Thảm họa (DR Backup)", "Trần Lan Anh (VinaPay)", 1, "1.900.000 VNĐ", "Đã thanh toán", "4012-xxxx-xxxx-3349", False),
-            (999, "vip_corp", "Thiết bị Tường lửa Cứng Next-Gen Firewall", "[MẬT] Tập đoàn Tài chính Sao Việt (Khách hàng VIP)", 1, "480.000.000 VNĐ", "Đang vận hành (Dữ liệu hạn chế)", "5500-xxxx-xxxx-9999 | REF=VIP-CONTRACT-2026", True),
+            (101, "khachhang_an", "Máy chủ Cloud Doanh nghiệp NVMe", "Nguyễn Văn An", 1, "4.500.000 VNĐ", "Đã thanh toán", "4111-xxxx-xxxx-1234", False),
+            (102, "khachhang_an", "Chứng chỉ Bảo mật SSL/TLS Wildcard", "Nguyễn Văn An", 1, "2.800.000 VNĐ", "Đang kích hoạt", "4111-xxxx-xxxx-1234", False),
+            (103, "minhthu_corp", "Tường lửa Ứng dụng Web (WAF) & Chống DDoS", "Phạm Minh Thư (TechNova)", 2, "6.400.000 VNĐ", "Đã thanh toán", "4242-xxxx-xxxx-5678", False),
+            (104, "hoangnam_it", "Cụm Cơ sở Dữ liệu MySQL Dự phòng (HA)", "Võ Hoàng Nam (SaigonLog)", 1, "5.200.000 VNĐ", "Đã xác nhận", "5105-xxxx-xxxx-8812", False),
+            (105, "lananh_dev", "Dịch vụ Sao lưu & Khôi phục Dữ liệu (Cloud Backup)", "Trần Lan Anh (VinaPay)", 1, "1.900.000 VNĐ", "Đã thanh toán", "4012-xxxx-xxxx-3349", False),
+            (999, "vip_corp", "Thiết bị Tường lửa Thế hệ mới (NGFW)", "[MẬT] Tập đoàn Tài chính Sao Việt (Khách hàng VIP)", 1, "480.000.000 VNĐ", "Đang vận hành (Dữ liệu hạn chế)", "5500-xxxx-xxxx-9999 | REF=VIP-CONTRACT-2026", True),
         ]
         for oid, owner_key, prod_name, cname, qty, total_disp, ostatus, card, is_sens in seed_orders:
             o_res = await session.execute(select(Order).where(Order.id == oid))
-            if not o_res.scalars().first():
+            existing_ord = o_res.scalars().first()
+            if not existing_ord:
                 owner = user_map.get(owner_key)
                 prod = product_map.get(prod_name)
                 session.add(
@@ -425,6 +445,8 @@ async def seed_initial_mysql_data():
                         is_sensitive=is_sens,
                     )
                 )
+            elif existing_ord.product_name in legacy_to_new_name:
+                existing_ord.product_name = legacy_to_new_name[existing_ord.product_name]
         await session.commit()
 
         # 7. Ghi nhận 1 bản ghi AuditLog khởi tạo nếu bảng đang trống

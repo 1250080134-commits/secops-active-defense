@@ -161,6 +161,11 @@ export const triggerIncidentUnisolation = async (target, reason = 'Admin Remedia
   return response.data;
 };
 
+export const sendSocCopilotMessage = async (message) => {
+  const response = await api.post('/api/v1/security/copilot', { message });
+  return response.data;
+};
+
 // ==================== 4. SCANNER, TICKETS, VIRTUAL PATCH & DR SNAPSHOTS ====================
 export const runVulnerabilityScan = async (payload) => {
   const response = await api.post('/api/v1/scanner/run', payload);
@@ -286,6 +291,12 @@ export const fetchClientOrder = async (orderId, clientIp) => {
 export const probeClientExposedFile = async (endpointPath, clientIp) => {
   const params = clientIp ? { client_ip: clientIp } : {};
   const response = await clientApi.get(endpointPath, { params });
+  return response.data;
+};
+
+export const sendClientChatbotMessage = async (message, clientIp) => {
+  const params = clientIp ? { client_ip: clientIp } : {};
+  const response = await clientApi.post('/api/v1/client/chatbot', { message }, { params });
   return response.data;
 };
 
