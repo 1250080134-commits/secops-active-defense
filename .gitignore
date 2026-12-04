@@ -21,6 +21,7 @@ automation/backups/*.json
 
 # Loại bỏ toàn bộ thư mục tài liệu báo cáo và file nén khỏi Git repo triển khai (chỉ đẩy code)
 docs/
+NOP_BAO_CAO_LAN_4/
 *.docx
 *.pdf
 *.zip

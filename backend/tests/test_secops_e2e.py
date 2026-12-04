@@ -192,3 +192,43 @@ async def test_admin_cmdb_crud_and_real_dr_backup_rollback(client: AsyncClient):
     # 6. Kiểm tra Audit Logs có dữ liệu thực từ các hành động trên
     audits = (await client.get("/api/v1/auth/audit-logs?limit=20", headers=admin_hdr)).json()
     assert len(audits) >= 3
+
+
+@pytest.mark.asyncio
+async def test_real_login_bruteforce_lockout_and_auto_isolation(client: AsyncClient):
+    attacker_ip = "198.51.100.201"
+    hdr = {"X-Simulated-Client-IP": attacker_ip}
+
+    # 4 lần sai đầu -> 401 kèm số lần thử còn lại
+    for i in range(4):
+        r = await client.post(
+            "/api/v1/auth/login",
+            headers=hdr,
+            json={"username": "admin", "password": f"wrongpass_{i}"},
+        )
+        assert r.status_code == 401, f"Attempt {i+1}: expected 401, got {r.status_code} ({r.text})"
+
+    # Lần thứ 5 sai -> 429 + cảnh báo SOC + tự động cô lập IP vào firewall_blacklist
+    r5 = await client.post(
+        "/api/v1/auth/login",
+        headers=hdr,
+        json={"username": "admin", "password": "wrongpass_final"},
+    )
+    assert r5.status_code == 429, f"Attempt 5: expected 429, got {r5.status_code} ({r5.text})"
+
+    # Lần thứ 6 kể cả nhập ĐÚNG mật khẩu vẫn bị chặn 403 vì IP đang bị cô lập
+    r6 = await client.post(
+        "/api/v1/auth/login",
+        headers=hdr,
+        json={"username": "admin", "password": "admin123"},
+    )
+    assert r6.status_code == 403, f"Attempt 6: expected 403, got {r6.status_code} ({r6.text})"
+
+    # Admin từ localhost gỡ cô lập IP kiểm thử cho sạch DB
+    admin_token = await _login(client, "admin", "admin123")
+    uniso = await client.post(
+        "/api/v1/security/unisolate",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"target": attacker_ip, "reason": "Cleanup after Brute-Force E2E test"},
+    )
+    assert uniso.status_code == 200

@@ -68,6 +68,7 @@ const Dashboard = ({ onSwitchToClient }) => {
     full_name: '',
   });
   const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState('soc');
 
@@ -215,7 +216,9 @@ const Dashboard = ({ onSwitchToClient }) => {
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setAuthError('');
+    setAuthSubmitting(true);
     try {
       const res =
         authMode === 'login'
@@ -242,6 +245,8 @@ const Dashboard = ({ onSwitchToClient }) => {
       notifyBanner('success', `✅ Xác thực JWT thành công: ${formatUserBadge(res.user)}`);
     } catch (err) {
       setAuthError(err?.response?.data?.detail || err.message);
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
@@ -444,9 +449,14 @@ const Dashboard = ({ onSwitchToClient }) => {
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition"
+              disabled={authSubmitting}
+              className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold transition"
             >
-              {authMode === 'login' ? 'Đăng nhập vào SOC Dashboard' : 'Đăng ký tài khoản Viewer'}
+              {authSubmitting
+                ? 'Đang xác thực...'
+                : authMode === 'login'
+                ? 'Đăng nhập vào SOC Dashboard'
+                : 'Đăng ký tài khoản Viewer'}
             </button>
           </form>
 

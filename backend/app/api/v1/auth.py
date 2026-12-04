@@ -1,8 +1,9 @@
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,11 +19,26 @@ from app.core.auth import (
     PUBLIC_REGISTER_ROLES,
 )
 from app.core.audit import record_audit_log
-from app.models import User, UserStatus, AuditLog, AuditAction, LoginAttempt
+from app.models import (
+    User,
+    UserStatus,
+    AuditLog,
+    AuditAction,
+    LoginAttempt,
+    SecurityAlert,
+    AlertSeverity,
+    FirewallBlacklist,
+    AccessLog,
+    ActionEnum,
+)
 from app.schemas import UserResponse
+from app.services.security import async_isolate_compromised_asset
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_WINDOW_SECONDS = 60
 
 
 class LoginRequest(BaseModel):
@@ -61,10 +77,47 @@ async def login(
 ):
     """
     Đăng nhập hệ thống đa người dùng (trả về JWT Access Token và thông tin phân quyền RBAC).
-    Mọi nỗ lực đăng nhập được ghi nhận xuống bảng `login_attempts` trong MySQL.
+    Tích hợp bảo vệ chống Brute-Force bền vững trên MySQL (`login_attempts`):
+    - Nếu IP nằm trong `firewall_blacklist` -> chặn ngay `403 Forbidden`.
+    - Nếu nhập sai >= 5 lần trong 60 giây -> khóa tạm thời (`429 Too Many Requests`),
+      phát cảnh báo Critical sang SOC, và tự động cô lập IP nếu là IP bên ngoài.
     """
     client_ip = extract_client_ip(request)
     username_clean = payload.username.strip()
+    now_utc = datetime.now(timezone.utc)
+    window_start = now_utc - timedelta(seconds=LOGIN_LOCKOUT_WINDOW_SECONDS)
+
+    # 1. Chặn ngay nếu IP ngoài đang nằm trong danh sách cô lập tường lửa
+    if client_ip not in ("127.0.0.1", "::1"):
+        bl_res = await db.execute(
+            select(FirewallBlacklist).where(FirewallBlacklist.ip_address == client_ip)
+        )
+        bl_row = bl_res.scalars().first()
+        if bl_row:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Địa chỉ IP {client_ip} đang bị cô lập bởi hệ thống SOC! Lý do: {bl_row.reason}",
+            )
+
+    # 2. Kiểm tra ngưỡng đăng nhập sai liên tiếp trong 60 giây gần nhất (chống Brute Force / Spam)
+    recent_fail_res = await db.execute(
+        select(func.count(LoginAttempt.id)).where(
+            LoginAttempt.ip_address == client_ip,
+            LoginAttempt.endpoint == "/api/v1/auth/login",
+            LoginAttempt.succeeded.is_(False),
+            LoginAttempt.created_at >= window_start,
+        )
+    )
+    recent_fails = int(recent_fail_res.scalar() or 0)
+    if recent_fails >= LOGIN_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Bạn đã nhập sai quá {LOGIN_MAX_ATTEMPTS} lần liên tiếp. "
+                f"Hệ thống tạm khóa đăng nhập từ IP {client_ip} trong {LOGIN_LOCKOUT_WINDOW_SECONDS} giây để chống Brute Force."
+            ),
+        )
+
     res = await db.execute(select(User).where(User.username == username_clean))
     user = res.scalars().first()
 
@@ -75,12 +128,73 @@ async def login(
                 username=username_clean,
                 endpoint="/api/v1/auth/login",
                 succeeded=False,
+                created_at=now_utc,
             )
         )
+        await db.flush()
+        total_fails = recent_fails + 1
+        remaining = max(0, LOGIN_MAX_ATTEMPTS - total_fails)
+
+        if total_fails >= LOGIN_MAX_ATTEMPTS:
+            # Phát cảnh báo Brute-Force sang SOC Dashboard
+            alert = SecurityAlert(
+                alert_type="Login Brute Force Attack",
+                severity=AlertSeverity.critical,
+                description=(
+                    f"Phát hiện đăng nhập sai liên tiếp {total_fails} lần trong {LOGIN_LOCKOUT_WINDOW_SECONDS}s "
+                    f"cho tài khoản '{username_clean}' từ IP {client_ip}."
+                ),
+                source_ip=client_ip,
+                destination_ip="192.168.10.10",
+                cvss_score="8.6",
+                cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                timestamp=now_utc,
+                is_resolved=False,
+            )
+            db.add(alert)
+            db.add(
+                AccessLog(
+                    source_ip=client_ip,
+                    destination_ip="192.168.10.10",
+                    port=8000,
+                    protocol="HTTP",
+                    action=ActionEnum.deny,
+                    message=f"[AUTH] Brute-Force blocked after {total_fails} failed logins for '{username_clean}'",
+                )
+            )
+            await db.flush()
+
+            # Tự động cô lập IP nếu là IP bên ngoài (tránh tự khóa chết Admin tại 127.0.0.1)
+            if client_ip not in ("127.0.0.1", "::1"):
+                await async_isolate_compromised_asset(
+                    target=client_ip,
+                    reason=f"Auto-Blocked Login Brute Force ({total_fails} failed attempts)",
+                )
+                existing_bl = await db.execute(
+                    select(FirewallBlacklist).where(FirewallBlacklist.ip_address == client_ip)
+                )
+                if not existing_bl.scalars().first():
+                    db.add(
+                        FirewallBlacklist(
+                            ip_address=client_ip,
+                            reason=f"Tự động khóa do đăng nhập sai {total_fails} lần liên tiếp (Cảnh báo #{alert.id})",
+                            added_at=now_utc,
+                        )
+                    )
+
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Đã nhập sai {total_fails}/{LOGIN_MAX_ATTEMPTS} lần! "
+                    f"Cảnh báo Brute Force đã được gửi về SOC và tạm khóa đăng nhập từ IP {client_ip} trong {LOGIN_LOCKOUT_WINDOW_SECONDS} giây."
+                ),
+            )
+
         await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Tên đăng nhập hoặc mật khẩu không chính xác.",
+            detail=f"Tên đăng nhập hoặc mật khẩu không chính xác (Còn {remaining} lần thử trước khi tạm khóa).",
         )
 
     if not user.is_active:
@@ -89,12 +203,22 @@ async def login(
             detail="Tài khoản này đã bị vô hiệu hóa.",
         )
 
+    # Xóa bộ đếm lần sai gần đây khi đăng nhập thành công
+    await db.execute(
+        delete(LoginAttempt).where(
+            LoginAttempt.ip_address == client_ip,
+            LoginAttempt.endpoint == "/api/v1/auth/login",
+            LoginAttempt.succeeded.is_(False),
+            LoginAttempt.created_at >= window_start,
+        )
+    )
     db.add(
         LoginAttempt(
             ip_address=client_ip,
             username=user.username,
             endpoint="/api/v1/auth/login",
             succeeded=True,
+            created_at=now_utc,
         )
     )
     await db.commit()

@@ -30,6 +30,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
     full_name: '',
   });
   const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   // IP thực từ Server / Proxy làm mặc định; cho phép bật Lab Override nếu cần test từ localhost
   const [useLabIp, setUseLabIp] = useState(false);
@@ -112,11 +113,13 @@ const ClientPortal = ({ onSwitchToSoc }) => {
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setAuthError('');
+    setAuthSubmitting(true);
     try {
       const res =
         authMode === 'login'
-          ? await clientLogin(authForm.username, authForm.password)
+          ? await clientLogin(authForm.username, authForm.password, activeIpParam)
           : await clientRegister({
               username: authForm.username,
               email: authForm.email,
@@ -130,11 +133,16 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       setAuthForm({ username: '', password: '', email: '', full_name: '' });
       setPortalAlert({
         type: 'success',
-        text: `Xin chào ${res.user.full_name || res.user.username}! Đã xác thực tài khoản (${res.user.role}) từ MySQL 8.0.`,
+        text: `Xin chào ${res.user.full_name || res.user.username}! Đã xác thực tài khoản (${res.user.role}).`,
       });
       await loadOrdersIfLoggedIn();
     } catch (err) {
       setAuthError(err?.response?.data?.detail || err.message);
+      if (err?.response?.status === 429 || err?.response?.status === 403) {
+        await checkStatusAndProducts();
+      }
+    } finally {
+      setAuthSubmitting(false);
     }
   };
 
@@ -644,9 +652,14 @@ const ClientPortal = ({ onSwitchToSoc }) => {
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+                disabled={authSubmitting}
+                className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold"
               >
-                {authMode === 'login' ? 'Đăng nhập' : 'Đăng ký tài khoản khách hàng'}
+                {authSubmitting
+                  ? 'Đang xác thực...'
+                  : authMode === 'login'
+                  ? 'Đăng nhập'
+                  : 'Đăng ký tài khoản khách hàng'}
               </button>
             </form>
             <div className="text-center text-xs text-slate-500">

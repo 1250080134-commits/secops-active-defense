@@ -236,8 +236,9 @@ export const exportSecurityReport = async (format = 'csv') => {
 };
 
 // ==================== 5. CLIENT WEB PORTAL API (MULTI-USER CUSTOMER SESSION) ====================
-export const clientLogin = async (username, password) => {
-  const response = await clientApi.post('/api/v1/auth/login', { username, password });
+export const clientLogin = async (username, password, clientIp) => {
+  const headers = clientIp ? { 'X-Simulated-Client-IP': clientIp } : {};
+  const response = await clientApi.post('/api/v1/auth/login', { username, password }, { headers });
   return response.data;
 };
 
