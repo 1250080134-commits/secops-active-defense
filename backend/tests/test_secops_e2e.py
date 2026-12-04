@@ -284,6 +284,16 @@ async def test_chatbot_mysql_recommendation_and_prompt_injection_guard(client: A
     assert followup_resp.status_code == 200
     assert "sha-256" in followup_resp.json()["reply"].lower()
 
+    # 2c. Hỏi mua sản phẩm web KHÔNG bán -> phải nói thẳng không có & không đính kèm thẻ gói linh tinh
+    not_sold_resp = await client.post(
+        "/api/v1/client/chatbot",
+        json={"message": "Bên bạn có bán điện thoại iPhone 16 Pro Max không?"},
+    )
+    assert not_sold_resp.status_code == 200
+    ns_data = not_sold_resp.json()
+    assert "không" in ns_data["reply"].lower()
+    assert ns_data["recommended_products"] == []
+
     # 3. Khách hàng đã đăng nhập hỏi đơn hàng của tôi
     cust_token = await _login(client, "khachhang_an", "client123")
     ord_chat = await client.post(

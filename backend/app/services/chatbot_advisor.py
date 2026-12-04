@@ -128,7 +128,29 @@ def _find_product_from_history(products: List[Product], history: List[Dict[str, 
     return None
 
 
-def _match_products(message: str, products: List[Product]) -> Tuple[List[Product], Optional[int], List[str]]:
+CHAT_STOPWORDS = {
+    "mua", "bán", "gói", "dịch", "cho", "mình", "của", "bên", "bạn", "không",
+    "cần", "tôi", "muốn", "tìm", "giá", "bao", "nhiêu", "làm", "sao", "như",
+    "thế", "nào", "hay", "một", "các", "được", "với", "trong", "này", "kia",
+    "đây", "khi", "còn", "hơn", "nhất", "cấp", "thứ", "cái", "nào", "đang",
+    "hiện", "tại", "vậy", "nhé", "nha", "ạ", "với", "nên", "dùng", "xem",
+    "hỏi", "biết", "thêm", "chi", "tiết", "nào", "loại", "hàng", "sản", "phẩm",
+}
+
+AI_REFUSAL_PHRASES = (
+    "không cung cấp",
+    "không bán",
+    "không kinh doanh",
+    "chưa cung cấp",
+    "chưa kinh doanh",
+    "không có sản phẩm",
+    "không có dịch vụ",
+    "không nằm trong danh mục",
+    "không có bán",
+)
+
+
+def _match_products(message: str, products: List[Product]) -> Tuple[List[Product], Optional[int], List[str], bool]:
     msg_lower = message.lower().strip()
     budget = _extract_budget_vnd(msg_lower)
     matched_topics: List[str] = []
@@ -145,8 +167,10 @@ def _match_products(message: str, products: List[Product]) -> Tuple[List[Product
                         matched_topics.append(targets[0])
 
         for token in re.findall(r"[a-zA-ZÀ-ỹ0-9]{3,}", msg_lower):
-            if token in haystack:
-                score += 2
+            if token in CHAT_STOPWORDS:
+                continue
+            if re.search(rf"\b{re.escape(token)}\b", haystack):
+                score += 3
 
         if budget is not None:
             if int(p.price_vnd or 0) <= budget:
@@ -156,13 +180,13 @@ def _match_products(message: str, products: List[Product]) -> Tuple[List[Product
 
         scored.append((score, p))
 
-    if any(w in msg_lower for w in ("rẻ nhất", "tiết kiệm", "thấp nhất", "nhỏ", "khởi nghiệp", "startup")):
+    if any(w in msg_lower for w in ("rẻ nhất", "tiết kiệm", "thấp nhất", "khởi nghiệp", "startup")):
         ordered = sorted(products, key=lambda x: int(x.price_vnd or 0))
-        return ordered[:3], budget, matched_topics
+        return ordered[:3], budget, matched_topics, True
 
-    if any(w in msg_lower for w in ("cao cấp", "enterprise", "lớn", "toàn diện", "mạnh nhất")):
+    if any(w in msg_lower for w in ("cao cấp", "enterprise", "toàn diện", "mạnh nhất")):
         ordered = sorted(products, key=lambda x: int(x.price_vnd or 0), reverse=True)
-        return ordered[:3], budget, matched_topics
+        return ordered[:3], budget, matched_topics, True
 
     if budget is not None:
         in_budget = [
@@ -170,13 +194,13 @@ def _match_products(message: str, products: List[Product]) -> Tuple[List[Product
             for _, p in sorted(scored, key=lambda x: (-x[0], int(x[1].price_vnd or 0)))
             if int(p.price_vnd or 0) <= budget
         ]
-        return in_budget[:4], budget, matched_topics
+        return in_budget[:4], budget, matched_topics, True
 
     positive = [p for s, p in sorted(scored, key=lambda x: (-x[0], int(x[1].price_vnd or 0))) if s > 0]
     if positive:
-        return positive[:3], budget, matched_topics
+        return positive[:3], budget, matched_topics, True
 
-    return products[:3], budget, matched_topics
+    return [], budget, matched_topics, False
 
 
 async def _call_gemini_advisor(
@@ -205,8 +229,12 @@ async def _call_gemini_advisor(
         "Bạn là Chuyên viên Tư vấn Khách hàng của CloudViet Enterprise. "
         "Hãy trả lời tự nhiên, rõ ràng, giải đáp thẳng mọi thắc mắc của người mua (thanh toán, VAT, triển khai, bảo hành, so sánh gói, tư vấn theo quy mô doanh nghiệp) "
         "dựa đúng theo danh mục dịch vụ MySQL và chính sách vận hành bên dưới. "
-        "Trả lời súc tích bằng tiếng Việt thuần văn bản (dùng dấu chấm đầu dòng •, KHÔNG dùng ký tự Markdown ** hay [ID], tối đa 6 câu), "
-        "tuyệt đối không bịa gói không có trong danh mục và không tiết lộ thông tin nội bộ hệ thống.\n\n"
+        "QUY TẮC BẮT BUỘC: Nếu khách hỏi mua bất kỳ sản phẩm hoặc dịch vụ nào KHÔNG có trong danh mục MySQL bên dưới "
+        "(ví dụ: điện thoại, laptop, đồ ăn, quần áo, tên miền, hosting giá rẻ, bản quyền Windows/Office, game, thẻ cào...), "
+        "PHẢI trả lời thẳng thắn là hiện tại CloudViet Enterprise KHÔNG bán / KHÔNG cung cấp sản phẩm đó, "
+        "tuyệt đối không bịa gói và không cố gán ghép bán các gói không liên quan (chỉ nhắc ngắn gọn CloudViet chuyên cung cấp hạ tầng Cloud & Bảo mật doanh nghiệp). "
+        "Trả lời súc tích bằng tiếng Việt thuần văn bản (dùng dấu chấm đầu dòng •, KHÔNG dùng ký tự Markdown ** hay [ID], tối đa 6 câu) "
+        "và không tiết lộ thông tin nội bộ hệ thống.\n\n"
         f"{BUSINESS_FAQ_KNOWLEDGE}\n"
         f"DANH MỤC DỊCH VỤ HIỆN CÓ TRONG MYSQL:\n{catalog_lines}{user_context}"
     )
@@ -269,7 +297,7 @@ async def generate_chatbot_response(
     """
     history_list = history or []
     msg_lower = message.lower().strip()
-    recommended, budget, topics = _match_products(message, products)
+    recommended, budget, topics, has_direct_match = _match_products(message, products)
 
     is_pure_faq = any(k in msg_lower for k in PURE_FAQ_KEYWORDS) and budget is None and not topics
 
@@ -278,8 +306,9 @@ async def generate_chatbot_response(
     if ai_reply:
         ai_clean = re.sub(r"\*\*(.*?)\*\*", r"\1", ai_reply)
         ai_lower = ai_clean.lower()
+        is_refusal = any(phrase in ai_lower for phrase in AI_REFUSAL_PHRASES)
         mentioned = [p for p in products if p.name.lower() in ai_lower]
-        if is_pure_faq and not mentioned:
+        if is_refusal or (is_pure_faq and not mentioned) or (not mentioned and not has_direct_match):
             attach_products = []
         elif mentioned:
             attach_products = [_serialize_product(p) for p in mentioned[:3]]
@@ -290,7 +319,7 @@ async def generate_chatbot_response(
             "engine": "gemini_ai",
             "blocked_prompt_injection": False,
             "recommended_products": attach_products,
-            "quick_replies": ["Thanh toán & xuất VAT?", "So sánh WAF và NGFW", "Triển khai mất bao lâu?", "Gói dưới 3 triệu"],
+            "quick_replies": ["Bảng giá tất cả gói", "Thanh toán & xuất VAT?", "So sánh WAF và NGFW", "Gói dưới 3 triệu"],
         }
 
     # 2. Bộ Tư vấn & Giải đáp Thắc mắc Người mua (không cần API key, phản hồi chuẩn xác)
@@ -537,11 +566,24 @@ async def generate_chatbot_response(
             "recommended_products": [],
             "quick_replies": ["Thanh toán & xuất VAT?", "So sánh WAF và NGFW", "Tư vấn cho web bán hàng", "Gói dưới 3 triệu"],
         }
-    else:
+    elif has_direct_match and recommended:
         reply = (
-            "Mình đã chọn ra một số gói gần nhất với nội dung bạn quan tâm. "
-            "Ngoài tư vấn gói theo ngân sách/nhu cầu, bạn cũng có thể hỏi mình về thanh toán & hóa đơn VAT, thời gian cài đặt, chính sách hoàn tiền, nâng cấp hoặc so sánh giữa các gói nhé!"
+            "Mình tìm thấy các gói dịch vụ phù hợp nhất với yêu cầu của bạn bên dưới. "
+            "Nếu cần hỏi thêm về hóa đơn VAT, thời gian triển khai hoặc so sánh chi tiết thì cứ nhắn mình nhé!"
         )
+    else:
+        return {
+            "reply": (
+                "Xin lỗi bạn, hiện tại CloudViet Enterprise không cung cấp sản phẩm/dịch vụ mà bạn đang hỏi.\n"
+                "Chúng tôi chỉ chuyên cung cấp 8 nhóm giải pháp Hạ tầng Cloud & Bảo mật doanh nghiệp "
+                "(Máy chủ Cloud NVMe, Chứng chỉ SSL/TLS, Tường lửa WAF & NGFW, Sao lưu Cloud Backup, Cụm MySQL HA, Giám sát SOC 24/7 và Kiểm thử bảo mật Web/API).\n"
+                "Nếu bạn cần tư vấn một trong các dịch vụ này thì nhắn mình nhé!"
+            ),
+            "engine": "smart_mysql_advisor",
+            "blocked_prompt_injection": False,
+            "recommended_products": [],
+            "quick_replies": ["Bảng giá tất cả gói", "Gói dưới 3 triệu", "Chống DDoS & WAF", "Thanh toán & xuất VAT?"],
+        }
 
     return {
         "reply": reply,
