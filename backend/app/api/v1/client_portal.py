@@ -286,6 +286,106 @@ async def create_client_order(
     return _serialize_order(new_order, owner_username=current_user.username)
 
 
+VN_BANK_CATALOG = {
+    "VCB": "Vietcombank (NH Ngoại thương VN)",
+    "MB": "MB Bank (NH Quân đội)",
+    "TCB": "Techcombank (NH Kỹ thương VN)",
+    "BIDV": "BIDV (NH Đầu tư & Phát triển VN)",
+    "ACB": "ACB (NH Á Châu)",
+    "ICB": "VietinBank (NH Công thương VN)",
+}
+
+
+class ClientOrderPaymentRequest(BaseModel):
+    bank_code: str = Field("VCB", min_length=2, max_length=16, description="Mã ngân hàng Việt Nam (VCB, MB, TCB, BIDV, ACB, ICB)")
+    transfer_ref: Optional[str] = Field(None, max_length=80, description="Mã tham chiếu giao dịch chuyển khoản")
+
+
+@router.post("/orders/{order_id}/pay")
+async def confirm_client_order_payment(
+    order_id: int,
+    payload: ClientOrderPaymentRequest,
+    request: Request,
+    client_ip: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Xác nhận thanh toán chuyển khoản ngân hàng Việt Nam cho đơn hàng của khách hàng:
+    - Kiểm tra chặt quyền sở hữu (chỉ chủ đơn hàng hoặc admin/analyst mới được xác nhận).
+    - Cập nhật trạng thái `Đã thanh toán` + mã ngân hàng & mã giao dịch vào bảng `orders` trong MySQL.
+    - Ghi vết AccessLog & AuditLog đầy đủ.
+    """
+    ip_addr = extract_client_ip(request, client_ip)
+    bl = await _check_if_ip_blocked(db, ip_addr)
+    if bl:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Địa chỉ IP {ip_addr} đang bị cô lập bởi hệ thống SOC.",
+        )
+
+    res = await db.execute(
+        select(Order, User.username)
+        .outerjoin(User, Order.user_id == User.id)
+        .where(Order.id == order_id)
+    )
+    row = res.first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy đơn hàng.")
+
+    order, owner_username = row
+    is_privileged = (current_user.role or "").lower() in ("admin", "analyst")
+    is_owner = order.user_id is not None and current_user.id == order.user_id
+    if not (is_owner or is_privileged):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền xác nhận thanh toán cho đơn hàng của người dùng khác.",
+        )
+
+    bank_code = payload.bank_code.strip().upper()
+    if bank_code not in VN_BANK_CATALOG:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Ngân hàng không được hỗ trợ. Chọn một trong: {', '.join(VN_BANK_CATALOG.keys())}.",
+        )
+
+    bank_label = VN_BANK_CATALOG[bank_code]
+    now_utc = datetime.now(timezone.utc)
+    ref_clean = (payload.transfer_ref or "").strip() or f"FT{now_utc.strftime('%y%m%d%H%M')}{order.id:04d}"
+
+    old_status = order.status
+    order.status = "Đã thanh toán"
+    order.card_masked = f"{bank_label} | REF={ref_clean}"
+    order.updated_at = now_utc
+
+    db.add(
+        AccessLog(
+            source_ip=ip_addr,
+            destination_ip="192.168.10.10",
+            port=8000,
+            protocol="HTTP",
+            action=ActionEnum.allow,
+            message=f"[CLIENT-PAY] User '{current_user.username}' confirmed VN Bank ({bank_code}) payment for order #{order.id} (REF={ref_clean})",
+        )
+    )
+    await record_audit_log(
+        db,
+        action=AuditAction.update,
+        table_name="orders",
+        record_id=order.id,
+        changes={
+            "event": "bank_transfer_payment_confirmed",
+            "status": f"{old_status} -> Đã thanh toán",
+            "bank_code": bank_code,
+            "transfer_ref": ref_clean,
+        },
+        user=current_user,
+    )
+    await db.commit()
+    await db.refresh(order)
+    return _serialize_order(order, owner_username=owner_username or current_user.username)
+
+
 @router.get("/orders/{order_id}")
 async def get_client_order_detail(
     order_id: int,

@@ -10,6 +10,7 @@ import {
   fetchClientOrder,
 } from '../services/api';
 import ChatAdvisorWidget from '../components/ChatAdvisorWidget';
+import BankPaymentModal from '../components/BankPaymentModal';
 
 const parseVndAmount = (display) => {
   if (!display) return 0;
@@ -79,6 +80,12 @@ const ClientPortal = ({ onSwitchToSoc }) => {
   const [portalAlert, setPortalAlert] = useState(null);
   const [loading, setLoading] = useState(false);
   const [orderingProductId, setOrderingProductId] = useState(null);
+  const [payingOrder, setPayingOrder] = useState(null);
+
+  const isOrderPaid = (statusText) => {
+    const s = (statusText || '').toLowerCase();
+    return s.includes('thanh toán') || s.includes('vận hành');
+  };
 
   useEffect(() => {
     const token = localStorage.getItem('secops_client_token');
@@ -271,6 +278,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
         type: 'success',
         text: `Đặt hàng thành công! Mã đơn #${created.order_id} (${created.product}) đã được thêm vào mục Đơn hàng.`,
         showGoDashboard: true,
+        payableOrder: created,
       });
       await loadOrdersIfLoggedIn();
     } catch (err) {
@@ -476,6 +484,18 @@ const ClientPortal = ({ onSwitchToSoc }) => {
               >
                 <span>{portalAlert.text}</span>
                 <div className="flex items-center gap-3">
+                  {portalAlert.payableOrder && !isOrderPaid(portalAlert.payableOrder.status) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayingOrder(portalAlert.payableOrder);
+                        setPortalAlert(null);
+                      }}
+                      className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                    >
+                      💳 Thanh toán chuyển khoản ngay
+                    </button>
+                  )}
                   {portalAlert.showGoDashboard && (
                     <button
                       type="button"
@@ -763,7 +783,16 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                                   <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
                                     {ord.created_at ? new Date(ord.created_at).toLocaleString('vi-VN') : '—'}
                                   </td>
-                                  <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                                  <td className="py-3.5 px-5 text-right whitespace-nowrap space-x-1.5">
+                                    {!isOrderPaid(ord.status) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPayingOrder(ord)}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition shadow-xs"
+                                      >
+                                        Thanh toán
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => handleViewOrder(ord.order_id)}
@@ -838,6 +867,17 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                             <div className="font-mono text-[11px] text-slate-600 pt-1">
                               Mã tham chiếu: {orderResult.card_masked || '—'}
                             </div>
+                            {!isOrderPaid(orderResult.status) && (
+                              <div className="pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPayingOrder(orderResult)}
+                                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-xs"
+                                >
+                                  💳 Thanh toán chuyển khoản ngân hàng
+                                </button>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <p className="text-xs text-slate-400 italic py-4">
@@ -880,6 +920,23 @@ const ClientPortal = ({ onSwitchToSoc }) => {
           onOrderProduct={handlePlaceOrder}
           orderingProductId={orderingProductId}
           onWafBlocked={checkStatusAndProducts}
+        />
+      )}
+
+      {/* Modal Thanh toán Chuyển khoản Ngân hàng Việt Nam (VietQR) */}
+      {payingOrder && (
+        <BankPaymentModal
+          order={payingOrder}
+          onClose={() => setPayingOrder(null)}
+          onSuccess={async (updatedOrder, bank) => {
+            setPayingOrder(null);
+            setOrderResult(updatedOrder);
+            setPortalAlert({
+              type: 'success',
+              text: `Thanh toán thành công đơn #${updatedOrder.order_id} qua ${bank.shortName}! Trạng thái đã chuyển sang "Đã thanh toán".`,
+            });
+            await loadOrdersIfLoggedIn();
+          }}
         />
       )}
 

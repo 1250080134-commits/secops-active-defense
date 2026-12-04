@@ -282,6 +282,12 @@ export const createClientOrder = async (payload, clientIp) => {
   return response.data;
 };
 
+export const payClientOrder = async (orderId, payload, clientIp) => {
+  const params = clientIp ? { client_ip: clientIp } : {};
+  const response = await clientApi.post(`/api/v1/client/orders/${orderId}/pay`, payload, { params });
+  return response.data;
+};
+
 export const fetchClientOrder = async (orderId, clientIp) => {
   const params = clientIp ? { client_ip: clientIp } : {};
   const response = await clientApi.get(`/api/v1/client/orders/${orderId}`, { params });

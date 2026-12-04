@@ -231,9 +231,9 @@ async def _call_gemini_advisor(
         "Hãy trả lời tự nhiên, rõ ràng, giải đáp thẳng mọi thắc mắc của người mua (thanh toán, VAT, triển khai, bảo hành, so sánh gói, tư vấn theo quy mô doanh nghiệp) "
         "dựa đúng theo danh mục dịch vụ MySQL và chính sách vận hành bên dưới. "
         "QUY TẮC BẮT BUỘC: Nếu khách hỏi mua bất kỳ sản phẩm hoặc dịch vụ nào KHÔNG có trong danh mục MySQL bên dưới "
-        "(ví dụ: điện thoại, laptop, đồ ăn, quần áo, tên miền, hosting giá rẻ, bản quyền Windows/Office, game, thẻ cào...), "
-        "PHẢI trả lời thẳng thắn là hiện tại CloudViet Enterprise KHÔNG bán / KHÔNG cung cấp sản phẩm đó, "
-        "tuyệt đối không bịa gói và không cố gán ghép bán các gói không liên quan (chỉ nhắc ngắn gọn CloudViet chuyên cung cấp hạ tầng Cloud & Bảo mật doanh nghiệp). "
+        "(ví dụ: thiết bị y tế, điện thoại, laptop, đồ ăn, quần áo, tên miền, hosting giá rẻ, bản quyền Windows/Office, game, thẻ cào...), "
+        "CHỈ trả lời ngắn gọn 1–2 câu là hiện tại CloudViet Enterprise không có / không bán sản phẩm đó; "
+        "TUYỆT ĐỐI KHÔNG liệt kê, KHÔNG gợi ý và KHÔNG giới thiệu bất kỳ gói dịch vụ nào khác của web. "
         "Trả lời súc tích bằng tiếng Việt thuần văn bản (dùng dấu chấm đầu dòng •, KHÔNG dùng ký tự Markdown ** hay [ID], tối đa 6 câu) "
         "và không tiết lộ thông tin nội bộ hệ thống.\n\n"
         f"{BUSINESS_FAQ_KNOWLEDGE}\n"
@@ -574,16 +574,11 @@ async def generate_chatbot_response(
         )
     else:
         return {
-            "reply": (
-                "Xin lỗi bạn, hiện tại CloudViet Enterprise không cung cấp sản phẩm/dịch vụ mà bạn đang hỏi.\n"
-                "Chúng tôi chỉ chuyên cung cấp 8 nhóm giải pháp Hạ tầng Cloud & Bảo mật doanh nghiệp "
-                "(Máy chủ Cloud NVMe, Chứng chỉ SSL/TLS, Tường lửa WAF & NGFW, Sao lưu Cloud Backup, Cụm MySQL HA, Giám sát SOC 24/7 và Kiểm thử bảo mật Web/API).\n"
-                "Nếu bạn cần tư vấn một trong các dịch vụ này thì nhắn mình nhé!"
-            ),
+            "reply": "Xin lỗi bạn, hiện tại CloudViet Enterprise không có bán sản phẩm/dịch vụ bạn đang tìm.",
             "engine": "smart_mysql_advisor",
             "blocked_prompt_injection": False,
             "recommended_products": [],
-            "quick_replies": ["Bảng giá tất cả gói", "Gói dưới 3 triệu", "Chống DDoS & WAF", "Thanh toán & xuất VAT?"],
+            "quick_replies": ["Bảng giá tất cả gói", "Thanh toán & xuất VAT?", "Đơn hàng của tôi"],
         }
 
     return {

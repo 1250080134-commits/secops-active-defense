@@ -123,6 +123,26 @@ async def test_client_portal_mysql_products_and_multiuser_orders(client: AsyncCl
     assert created["order_id"] in order_ids
     assert 999 not in order_ids  # Không lẫn đơn VIP của vip_corp
 
+    # Xác nhận thanh toán chuyển khoản ngân hàng VN cho đơn hàng của chính mình
+    pay_resp = await client.post(
+        f"/api/v1/client/orders/{created['order_id']}/pay",
+        headers=cust_hdr,
+        json={"bank_code": "VCB", "transfer_ref": "FT_E2E_001"},
+    )
+    assert pay_resp.status_code == 200, pay_resp.text
+    paid_data = pay_resp.json()
+    assert paid_data["status"] == "Đã thanh toán"
+    assert "Vietcombank" in paid_data["card_masked"]
+    assert "FT_E2E_001" in paid_data["card_masked"]
+
+    # Chống IDOR: khachhang_an cố thanh toán hộ đơn #999 của vip_corp phải bị chặn 403
+    idor_pay = await client.post(
+        "/api/v1/client/orders/999/pay",
+        headers=cust_hdr,
+        json={"bank_code": "MB"},
+    )
+    assert idor_pay.status_code == 403
+
 
 @pytest.mark.asyncio
 async def test_admin_cmdb_crud_and_real_dr_backup_rollback(client: AsyncClient):
