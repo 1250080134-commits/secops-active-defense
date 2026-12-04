@@ -22,10 +22,12 @@ import {
   toggleTicketStatus,
   fetchBackupSnapshots,
   fetchRestoreOperations,
+  fetchAdminProducts,
 } from '../services/api';
 import AssetsCmdbPanel from '../components/AssetsCmdbPanel';
 import DisasterRecoveryPanel from '../components/DisasterRecoveryPanel';
 import UsersAuditPanel from '../components/UsersAuditPanel';
+import ProductsAdminPanel from '../components/ProductsAdminPanel';
 import SocCopilotWidget from '../components/SocCopilotWidget';
 
 const getSeverityBadgeClass = (severity) => {
@@ -87,6 +89,7 @@ const Dashboard = ({ onSwitchToClient }) => {
   const [restores, setRestores] = useState([]);
   const [users, setUsers] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [adminProducts, setAdminProducts] = useState([]);
 
   const [scanResult, setScanResult] = useState(null);
   const [scanning, setScanning] = useState(false);
@@ -159,6 +162,7 @@ const Dashboard = ({ onSwitchToClient }) => {
           fetchBackupSnapshots(),
           fetchRestoreOperations(),
           fetchAuditLogs(50),
+          fetchAdminProducts(),
         ];
         if (currentUser.role === 'admin') {
           requests.push(fetchUsers());
@@ -177,8 +181,9 @@ const Dashboard = ({ onSwitchToClient }) => {
         setSnapshots(Array.isArray(results[8]) ? results[8] : []);
         setRestores(Array.isArray(results[9]) ? results[9] : []);
         setAuditLogs(Array.isArray(results[10]) ? results[10] : []);
-        if (currentUser.role === 'admin' && Array.isArray(results[11])) {
-          setUsers(results[11]);
+        setAdminProducts(Array.isArray(results[11]) ? results[11] : []);
+        if (currentUser.role === 'admin' && Array.isArray(results[12])) {
+          setUsers(results[12]);
         } else {
           setUsers([]);
         }
@@ -618,6 +623,7 @@ const Dashboard = ({ onSwitchToClient }) => {
         <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3 text-xs font-semibold">
           {[
             { id: 'soc', label: '🛡️ Giám sát & Phản ứng SOC' },
+            { id: 'products', label: `📦 Sản phẩm & Nhập CSV (${adminProducts.length})` },
             { id: 'assets', label: `🖥️ Tài sản & Hạ tầng (${hosts.length})` },
             { id: 'dr', label: `💾 Sao lưu & Khôi phục (${snapshots.length})` },
             { id: 'users', label: `👥 Tài khoản & Kiểm toán (${users.length || auditLogs.length})` },
@@ -1051,7 +1057,17 @@ const Dashboard = ({ onSwitchToClient }) => {
           </div>
         )}
 
-        {/* TAB 2: TÀI SẢN & HẠ TẦNG (CMDB) */}
+        {/* TAB 2: QUẢN TRỊ SẢN PHẨM & NHẬP/XUẤT CSV (ADMIN) */}
+        {activeTab === 'products' && (
+          <ProductsAdminPanel
+            products={adminProducts}
+            isAdmin={isAdmin}
+            onNotify={notifyBanner}
+            onReload={() => loadDashboardData(true)}
+          />
+        )}
+
+        {/* TAB 3: TÀI SẢN & HẠ TẦNG (CMDB) */}
         {activeTab === 'assets' && (
           <AssetsCmdbPanel
             hosts={hosts}

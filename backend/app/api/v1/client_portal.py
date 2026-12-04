@@ -1,7 +1,11 @@
+import csv
+import io
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +14,7 @@ from app.core.database import get_db
 from app.core.auth import (
     get_current_user,
     get_current_user_optional,
+    require_roles,
     extract_client_ip,
 )
 from app.core.audit import record_audit_log
@@ -688,4 +693,303 @@ async def client_service_chatbot(
         user_orders=user_orders,
         current_user=current_user,
         history=[{"role": h.role, "text": h.text} for h in payload.history[-8:]],
+    )
+
+
+# ==================== QUẢN TRỊ SẢN PHẨM & NHẬP/XUẤT FILE CSV (ADMIN) ====================
+
+def _serialize_admin_product(p: Product) -> Dict[str, Any]:
+    return {
+        "id": p.id,
+        "name": p.name,
+        "category": p.category,
+        "price_vnd": int(p.price_vnd or 0),
+        "price_display": p.price_display,
+        "stock_label": p.stock_label,
+        "description": p.description,
+        "is_active": bool(p.is_active),
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+    }
+
+
+def _parse_price_int(raw_val: Any) -> int:
+    digits = re.sub(r"[^0-9]", "", str(raw_val or ""))
+    return int(digits) if digits else 0
+
+
+class AdminProductCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=200)
+    category: str = Field(..., min_length=2, max_length=100)
+    price_vnd: int = Field(..., ge=0)
+    price_display: Optional[str] = Field(None, max_length=80)
+    stock_label: str = Field("Sẵn sàng", max_length=80)
+    description: str = Field(..., min_length=5, max_length=2000)
+    is_active: bool = Field(True)
+
+
+class AdminProductUpdateRequest(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=200)
+    category: Optional[str] = Field(None, min_length=2, max_length=100)
+    price_vnd: Optional[int] = Field(None, ge=0)
+    price_display: Optional[str] = Field(None, max_length=80)
+    stock_label: Optional[str] = Field(None, max_length=80)
+    description: Optional[str] = Field(None, min_length=5, max_length=2000)
+    is_active: Optional[bool] = None
+
+
+class AdminProductCsvImportRequest(BaseModel):
+    filename: str = Field("import_products.csv", max_length=200)
+    csv_content: str = Field(..., min_length=5, max_length=500000)
+
+
+@router.get("/admin/products")
+async def admin_list_products(
+    current_user: User = Depends(require_roles("admin", "analyst", "viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """[SOC STAFF] Lấy toàn bộ danh mục sản phẩm (cả đang bán và đang ẩn) từ bảng `products` MySQL."""
+    rows = (await db.execute(select(Product).order_by(desc(Product.id)))).scalars().all()
+    return [_serialize_admin_product(p) for p in rows]
+
+
+@router.post("/admin/products", status_code=status.HTTP_201_CREATED)
+async def admin_create_product(
+    payload: AdminProductCreateRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """[ADMIN ONLY] Thêm mới 1 sản phẩm/gói dịch vụ trực tiếp vào bảng `products` MySQL."""
+    name_clean = payload.name.strip()
+    existing = (await db.execute(select(Product).where(Product.name == name_clean))).scalars().first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Sản phẩm '{name_clean}' đã tồn tại trong CSDL.",
+        )
+
+    price_disp = (payload.price_display or "").strip() or f"{_format_vnd(payload.price_vnd)}/tháng"
+    prod = Product(
+        name=name_clean,
+        category=payload.category.strip(),
+        price_vnd=payload.price_vnd,
+        price_display=price_disp,
+        stock_label=(payload.stock_label or "Sẵn sàng").strip(),
+        description=payload.description.strip(),
+        is_active=payload.is_active,
+    )
+    db.add(prod)
+    await db.flush()
+    await record_audit_log(
+        db,
+        action=AuditAction.create,
+        table_name="products",
+        record_id=prod.id,
+        changes={"name": prod.name, "category": prod.category, "price_vnd": prod.price_vnd},
+        user=current_user,
+    )
+    await db.commit()
+    await db.refresh(prod)
+    return _serialize_admin_product(prod)
+
+
+@router.patch("/admin/products/{product_id}")
+async def admin_update_product(
+    product_id: int,
+    payload: AdminProductUpdateRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """[ADMIN ONLY] Cập nhật thông tin hoặc ẩn/hiện sản phẩm trên Cổng khách hàng."""
+    prod = (await db.execute(select(Product).where(Product.id == product_id))).scalars().first()
+    if not prod:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy sản phẩm.")
+
+    changes: Dict[str, Any] = {}
+    if payload.name is not None:
+        prod.name = payload.name.strip()
+        changes["name"] = prod.name
+    if payload.category is not None:
+        prod.category = payload.category.strip()
+        changes["category"] = prod.category
+    if payload.price_vnd is not None:
+        prod.price_vnd = payload.price_vnd
+        changes["price_vnd"] = prod.price_vnd
+    if payload.price_display is not None:
+        prod.price_display = payload.price_display.strip()
+        changes["price_display"] = prod.price_display
+    if payload.stock_label is not None:
+        prod.stock_label = payload.stock_label.strip()
+        changes["stock_label"] = prod.stock_label
+    if payload.description is not None:
+        prod.description = payload.description.strip()
+        changes["description"] = prod.description[:80]
+    if payload.is_active is not None:
+        prod.is_active = payload.is_active
+        changes["is_active"] = prod.is_active
+
+    await record_audit_log(
+        db,
+        action=AuditAction.update,
+        table_name="products",
+        record_id=prod.id,
+        changes=changes,
+        user=current_user,
+    )
+    await db.commit()
+    await db.refresh(prod)
+    return _serialize_admin_product(prod)
+
+
+@router.delete("/admin/products/{product_id}")
+async def admin_delete_product(
+    product_id: int,
+    current_user: User = Depends(require_roles("admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """[ADMIN ONLY] Xóa sản phẩm khỏi bảng `products` (các đơn hàng cũ vẫn giữ lịch sử nhờ ON DELETE SET NULL)."""
+    prod = (await db.execute(select(Product).where(Product.id == product_id))).scalars().first()
+    if not prod:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy sản phẩm.")
+
+    deleted_name = prod.name
+    await db.delete(prod)
+    await record_audit_log(
+        db,
+        action=AuditAction.delete,
+        table_name="products",
+        record_id=product_id,
+        changes={"deleted_product": deleted_name},
+        user=current_user,
+    )
+    await db.commit()
+    return {"deleted": True, "id": product_id, "name": deleted_name}
+
+
+@router.post("/admin/products/import-csv")
+async def admin_import_products_csv(
+    payload: AdminProductCsvImportRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    [ADMIN ONLY] Nhập hàng loạt sản phẩm từ tệp CSV (hỗ trợ UTF-8/UTF-8-BOM, dấu phẩy hoặc chấm phẩy từ Excel)
+    và lưu/cập nhật trực tiếp vào bảng `products` trong MySQL + ghi Audit Log.
+    """
+    raw_text = payload.csv_content.lstrip("\ufeff").strip()
+    if not raw_text:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nội dung tệp CSV đang trống.")
+
+    first_line = raw_text.splitlines()[0]
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    reader = csv.DictReader(io.StringIO(raw_text), delimiter=delimiter)
+    if not reader.fieldnames:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Không đọc được dòng tiêu đề cột trong tệp CSV.")
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+    affected_products: List[Product] = []
+
+    def _pick(row_norm: Dict[str, str], *keys: str) -> str:
+        for k in keys:
+            if k in row_norm and row_norm[k]:
+                return row_norm[k]
+        return ""
+
+    for raw_row in reader:
+        row_norm = {
+            (k or "").strip().lower().lstrip("\ufeff"): (v or "").strip()
+            for k, v in raw_row.items()
+            if k is not None
+        }
+        name = _pick(row_norm, "name", "ten_goi", "ten_san_pham", "tên gói", "tên sản phẩm")
+        category = _pick(row_norm, "category", "danh_muc", "danh mục") or "Hạ tầng Cloud"
+        price_vnd = _parse_price_int(_pick(row_norm, "price_vnd", "gia_vnd", "gia", "giá", "price"))
+        price_display = _pick(row_norm, "price_display", "gia_hien_thi", "giá hiển thị")
+        stock_label = _pick(row_norm, "stock_label", "tinh_trang", "tình trạng", "stock") or "Sẵn sàng"
+        description = _pick(row_norm, "description", "mo_ta", "mô tả", "desc")
+
+        if not name or not description:
+            skipped += 1
+            continue
+
+        if not price_display:
+            price_display = f"{_format_vnd(price_vnd)}/tháng" if price_vnd > 0 else "Liên hệ"
+
+        existing = (await db.execute(select(Product).where(Product.name == name))).scalars().first()
+        if existing:
+            existing.category = category
+            existing.price_vnd = price_vnd
+            existing.price_display = price_display
+            existing.stock_label = stock_label
+            existing.description = description
+            existing.is_active = True
+            updated += 1
+            affected_products.append(existing)
+        else:
+            new_p = Product(
+                name=name,
+                category=category,
+                price_vnd=price_vnd,
+                price_display=price_display,
+                stock_label=stock_label,
+                description=description,
+                is_active=True,
+            )
+            db.add(new_p)
+            await db.flush()
+            inserted += 1
+            affected_products.append(new_p)
+
+    if inserted == 0 and updated == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không có dòng hợp lệ nào trong tệp CSV. Cần có tối thiểu cột `name` (hoặc `ten_goi`) và `description` (hoặc `mo_ta`).",
+        )
+
+    await record_audit_log(
+        db,
+        action=AuditAction.create,
+        table_name="products",
+        record_id=affected_products[0].id if affected_products else 0,
+        changes={
+            "event": "import_products_csv",
+            "filename": payload.filename,
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+        },
+        user=current_user,
+    )
+    await db.commit()
+    for p in affected_products:
+        await db.refresh(p)
+    return {
+        "filename": payload.filename,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "message": f"Nhập tệp {payload.filename} thành công: thêm mới {inserted}, cập nhật {updated} sản phẩm vào MySQL.",
+        "products": [_serialize_admin_product(p) for p in affected_products],
+    }
+
+
+@router.get("/admin/products/export-csv")
+async def admin_export_products_csv(
+    current_user: User = Depends(require_roles("admin", "analyst", "viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """[SOC STAFF] Xuất toàn bộ danh mục sản phẩm MySQL ra tệp CSV chuẩn UTF-8 BOM mở trực tiếp trên Excel."""
+    rows = (await db.execute(select(Product).order_by(Product.id.asc()))).scalars().all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["name", "category", "price_vnd", "price_display", "stock_label", "description"])
+    for p in rows:
+        writer.writerow([p.name, p.category, int(p.price_vnd or 0), p.price_display, p.stock_label, p.description])
+
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="danh_muc_san_pham_cloudviet.csv"'},
     )

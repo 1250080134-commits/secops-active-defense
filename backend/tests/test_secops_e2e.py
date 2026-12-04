@@ -399,3 +399,65 @@ async def test_soc_copilot_rbac_and_polished_service_catalog(client: AsyncClient
         r = await client.post("/api/v1/security/copilot", headers=admin_hdr, json={"message": q})
         assert r.status_code == 200, r.text
         assert len(r.json().get("reply", "")) > 20
+
+
+@pytest.mark.asyncio
+async def test_admin_product_crud_and_csv_import_export(client: AsyncClient):
+    suffix = uuid.uuid4().hex[:6]
+    admin_token = await _login(client, "admin", "admin123")
+    admin_hdr = {"Authorization": f"Bearer {admin_token}"}
+    analyst_token = await _login(client, "dev_sec", "dev123")
+    analyst_hdr = {"Authorization": f"Bearer {analyst_token}"}
+    cust_token = await _login(client, "khachhang_an", "client123")
+    cust_hdr = {"Authorization": f"Bearer {cust_token}"}
+
+    # 1. RBAC: Analyst và Customer bị chặn 403 khi tạo hoặc nhập CSV sản phẩm
+    sample_payload = {
+        "name": f"Gói Test Cloud {suffix}",
+        "category": "Lưu trữ Đám mây",
+        "price_vnd": 2500000,
+        "description": "Cung cấp 5TB lưu trữ S3 mã hóa AES-256 sao chép 3 vùng và miễn phí băng thông nội bộ.",
+    }
+    assert (await client.post("/api/v1/client/admin/products", headers=analyst_hdr, json=sample_payload)).status_code == 403
+    assert (await client.post("/api/v1/client/admin/products", headers=cust_hdr, json=sample_payload)).status_code == 403
+
+    # 2. Admin thêm mới 1 sản phẩm -> hiển thị ngay trên Cổng khách hàng
+    create_resp = await client.post("/api/v1/client/admin/products", headers=admin_hdr, json=sample_payload)
+    assert create_resp.status_code == 201, create_resp.text
+    created_id = create_resp.json()["id"]
+
+    public_prods = (await client.get("/api/v1/client/products")).json()["products"]
+    assert any(p["id"] == created_id for p in public_prods)
+
+    # 3. Admin nhập sản phẩm từ file CSV (UTF-8 BOM) -> thêm mới rồi re-import cập nhật
+    csv_name = f"Gói CSV Anti-Phishing {suffix}"
+    csv_text = (
+        "\ufeffname,category,price_vnd,price_display,stock_label,description\n"
+        f"{csv_name},Bảo mật Email,1600000,1.600.000 VNĐ/tháng,Sẵn sàng,"
+        "\"Bảo vệ 100 hộp thư doanh nghiệp khỏi tấn công Phishing và mã độc đính kèm.\"\n"
+    )
+    imp1 = await client.post(
+        "/api/v1/client/admin/products/import-csv",
+        headers=admin_hdr,
+        json={"filename": "mau_nhap_san_pham.csv", "csv_content": csv_text},
+    )
+    assert imp1.status_code == 200, imp1.text
+    assert imp1.json()["inserted"] == 1
+    csv_prod_id = imp1.json()["products"][0]["id"]
+
+    # 4. Admin xuất danh mục sản phẩm CSV
+    exp_resp = await client.get("/api/v1/client/admin/products/export-csv", headers=admin_hdr)
+    assert exp_resp.status_code == 200
+    assert "text/csv" in exp_resp.headers.get("content-type", "")
+    assert csv_name in exp_resp.content.decode("utf-8-sig")
+
+    # 5. Admin ẩn rồi xóa 2 sản phẩm test cho sạch CSDL
+    hide_resp = await client.patch(
+        f"/api/v1/client/admin/products/{created_id}",
+        headers=admin_hdr,
+        json={"is_active": False},
+    )
+    assert hide_resp.status_code == 200 and hide_resp.json()["is_active"] is False
+
+    assert (await client.delete(f"/api/v1/client/admin/products/{created_id}", headers=admin_hdr)).status_code == 200
+    assert (await client.delete(f"/api/v1/client/admin/products/{csv_prod_id}", headers=admin_hdr)).status_code == 200

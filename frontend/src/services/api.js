@@ -306,4 +306,49 @@ export const sendClientChatbotMessage = async (message, history = [], clientIp) 
   return response.data;
 };
 
+// ==================== 6. ADMIN PRODUCTS CRUD & CSV IMPORT/EXPORT ====================
+export const fetchAdminProducts = async () => {
+  const response = await api.get('/api/v1/client/admin/products');
+  return response.data;
+};
+
+export const createAdminProduct = async (payload) => {
+  const response = await api.post('/api/v1/client/admin/products', payload);
+  return response.data;
+};
+
+export const updateAdminProduct = async (productId, payload) => {
+  const response = await api.patch(`/api/v1/client/admin/products/${productId}`, payload);
+  return response.data;
+};
+
+export const deleteAdminProduct = async (productId) => {
+  const response = await api.delete(`/api/v1/client/admin/products/${productId}`);
+  return response.data;
+};
+
+export const importAdminProductsCsv = async (filename, csvContent) => {
+  const response = await api.post('/api/v1/client/admin/products/import-csv', {
+    filename,
+    csv_content: csvContent,
+  });
+  return response.data;
+};
+
+export const exportAdminProductsCsv = async () => {
+  const response = await api.get('/api/v1/client/admin/products/export-csv', {
+    responseType: 'blob',
+  });
+  const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', 'danh_muc_san_pham_cloudviet.csv');
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  return 'danh_muc_san_pham_cloudviet.csv';
+};
+
 export default api;
