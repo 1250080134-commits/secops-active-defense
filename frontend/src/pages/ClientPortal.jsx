@@ -269,7 +269,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       setOrderResult(created);
       setPortalAlert({
         type: 'success',
-        text: `Đặt hàng thành công! Mã đơn #${created.order_id} (${created.product}) đã được thêm vào Bảng điều khiển đơn hàng.`,
+        text: `Đặt hàng thành công! Mã đơn #${created.order_id} (${created.product}) đã được thêm vào mục Đơn hàng.`,
         showGoDashboard: true,
       });
       await loadOrdersIfLoggedIn();
@@ -360,7 +360,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>Dashboard Đơn hàng</span>
+                  <span>Đơn hàng</span>
                   {clientUser && (
                     <span className="px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">
                       {myOrders.length}
@@ -384,7 +384,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                 className="md:hidden px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold"
               >
                 {portalTab === 'store'
-                  ? `Dashboard Đơn hàng (${clientUser ? myOrders.length : 0})`
+                  ? `Đơn hàng (${clientUser ? myOrders.length : 0})`
                   : '← Cửa hàng'}
               </button>
             )}
@@ -485,7 +485,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                       }}
                       className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                     >
-                      Mở Dashboard Đơn hàng →
+                      Xem Đơn hàng →
                     </button>
                   )}
                   <button onClick={() => setPortalAlert(null)} className="text-xs underline whitespace-nowrap">
@@ -522,7 +522,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                         }}
                         className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition whitespace-nowrap self-start lg:self-center"
                       >
-                        📊 Xem Dashboard Đơn hàng ({myOrders.length}) →
+                        📦 Xem Đơn hàng ({myOrders.length}) →
                       </button>
                     )}
                   </div>
@@ -610,7 +610,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                     <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl mx-auto border border-blue-100">
                       📊
                     </div>
-                    <h2 className="text-xl font-bold text-slate-900">Bảng điều khiển Đơn hàng Khách hàng</h2>
+                    <h2 className="text-xl font-bold text-slate-900">Quản lý Đơn hàng Khách hàng</h2>
                     <p className="text-sm text-slate-500">
                       Vui lòng đăng nhập tài khoản khách hàng để xem thống kê chi tiêu, theo dõi trạng thái kích hoạt dịch vụ và quản lý tất cả đơn hàng của bạn.
                     </p>
@@ -649,7 +649,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                         </div>
                         <div>
                           <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-                            Bảng điều khiển của {clientUser.full_name || clientUser.username}
+                            Đơn hàng của {clientUser.full_name || clientUser.username}
                           </h1>
                           <p className="text-xs text-slate-500">
                             Tài khoản: <span className="font-mono text-slate-700">{clientUser.username}</span> • {clientUser.email}

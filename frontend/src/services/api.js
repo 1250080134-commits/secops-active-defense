@@ -294,9 +294,9 @@ export const probeClientExposedFile = async (endpointPath, clientIp) => {
   return response.data;
 };
 
-export const sendClientChatbotMessage = async (message, clientIp) => {
+export const sendClientChatbotMessage = async (message, history = [], clientIp) => {
   const params = clientIp ? { client_ip: clientIp } : {};
-  const response = await clientApi.post('/api/v1/client/chatbot', { message }, { params });
+  const response = await clientApi.post('/api/v1/client/chatbot', { message, history }, { params });
   return response.data;
 };
 

@@ -445,8 +445,14 @@ async def check_exposed_git(
     }
 
 
+class ChatbotHistoryItem(BaseModel):
+    role: str = Field(..., max_length=20)
+    text: str = Field(..., max_length=600)
+
+
 class ChatbotQueryRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500, description="Câu hỏi tư vấn dịch vụ của khách hàng")
+    history: List[ChatbotHistoryItem] = Field(default_factory=list, max_length=10)
 
 
 @router.post("/chatbot")
@@ -581,4 +587,5 @@ async def client_service_chatbot(
         products=products,
         user_orders=user_orders,
         current_user=current_user,
+        history=[{"role": h.role, "text": h.text} for h in payload.history[-8:]],
     )

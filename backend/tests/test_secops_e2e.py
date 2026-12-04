@@ -257,6 +257,33 @@ async def test_chatbot_mysql_recommendation_and_prompt_injection_guard(client: A
     waf_recs = waf_topic_resp.json().get("recommended_products", [])
     assert any("waf" in p["name"].lower() or "web security" in p["category"].lower() for p in waf_recs)
 
+    # 2b. Giải đáp thắc mắc thực tế người mua (thanh toán/VAT không spam thẻ gói, so sánh gói, hỏi tiếp nối multi-turn)
+    faq_resp = await client.post(
+        "/api/v1/client/chatbot",
+        json={"message": "Bên bạn có xuất hóa đơn VAT và thanh toán chuyển khoản không?"},
+    )
+    assert faq_resp.status_code == 200
+    faq_data = faq_resp.json()
+    assert "vat" in faq_data["reply"].lower()
+    assert faq_data["recommended_products"] == []
+
+    cmp_resp = await client.post(
+        "/api/v1/client/chatbot",
+        json={"message": "So sánh Cloud WAF và tường lửa NGFW khác nhau thế nào?"},
+    )
+    assert cmp_resp.status_code == 200
+    assert len(cmp_resp.json()["recommended_products"]) == 2
+
+    followup_resp = await client.post(
+        "/api/v1/client/chatbot",
+        json={
+            "message": "Gói đó gồm những gì?",
+            "history": [{"role": "user", "text": "Mình đang tìm hiểu gói Cloud Backup"}],
+        },
+    )
+    assert followup_resp.status_code == 200
+    assert "sha-256" in followup_resp.json()["reply"].lower()
+
     # 3. Khách hàng đã đăng nhập hỏi đơn hàng của tôi
     cust_token = await _login(client, "khachhang_an", "client123")
     ord_chat = await client.post(

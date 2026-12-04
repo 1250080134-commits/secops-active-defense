@@ -2,9 +2,9 @@ import React, { useState, useRef, useEffect } from 'react';
 import { sendClientChatbotMessage } from '../services/api';
 
 const DEFAULT_QUICK_REPLIES = [
+  'Thanh toán & xuất VAT?',
+  'So sánh WAF và NGFW',
   'Gói dưới 3 triệu',
-  'Chống DDoS & WAF',
-  'Sao lưu & Phục hồi',
   'Đơn hàng của tôi',
 ];
 
@@ -12,8 +12,8 @@ const buildWelcomeMessage = (clientUser) => ({
   id: 'welcome',
   role: 'bot',
   text: clientUser
-    ? `Xin chào ${clientUser.full_name || clientUser.username}! Mình là Trợ lý Tư vấn CloudViet Enterprise. Bạn cần tư vấn gói Cloud/Bảo mật theo ngân sách hay kiểm tra nhanh đơn hàng của bạn?`
-    : 'Xin chào! Mình là Trợ lý Tư vấn CloudViet Enterprise. Hãy cho mình biết nhu cầu (Máy chủ Cloud, chống DDoS/WAF, SSL, sao lưu dữ liệu...) hoặc ngân sách để mình đề xuất gói phù hợp nhất nhé!',
+    ? `Xin chào ${clientUser.full_name || clientUser.username}! Mình là Trợ lý Tư vấn CloudViet Enterprise. Bạn cần giải đáp về thanh toán, triển khai, so sánh gói hay tìm dịch vụ phù hợp?`
+    : 'Xin chào! Mình là Trợ lý Tư vấn CloudViet Enterprise. Bạn có thể hỏi mọi thắc mắc về cấu hình, thanh toán, hóa đơn VAT, thời gian triển khai hoặc nhờ mình tư vấn chọn gói phù hợp nhé!',
   recommended_products: [],
   blocked_prompt_injection: false,
 });
@@ -48,12 +48,20 @@ const ChatAdvisorWidget = ({ clientUser, onOrderProduct, orderingProductId, onWa
       role: 'user',
       text,
     };
+    const historyPayload = messages
+      .filter((m) => m.id !== 'welcome' && m.text)
+      .slice(-8)
+      .map((m) => ({
+        role: m.role === 'user' ? 'user' : 'bot',
+        text: String(m.text).slice(0, 500),
+      }));
+
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setSending(true);
 
     try {
-      const res = await sendClientChatbotMessage(text);
+      const res = await sendClientChatbotMessage(text, historyPayload);
       if (res?.engine) {
         setActiveEngine(res.engine);
       }
@@ -117,9 +125,7 @@ const ChatAdvisorWidget = ({ clientUser, onOrderProduct, orderingProductId, onWa
               <div className="min-w-0">
                 <h3 className="text-sm font-bold leading-tight truncate">Trợ lý Tư vấn CloudViet</h3>
                 <p className="text-[11px] text-blue-200/90 truncate">
-                  {activeEngine === 'gemini_ai'
-                    ? 'Gemini AI • Tư vấn trực tuyến'
-                    : 'Trực tuyến • Đề xuất gói tức thì'}
+                  {activeEngine === 'gemini_ai' ? 'Gemini AI • Trực tuyến' : 'Trực tuyến'}
                 </p>
               </div>
             </div>
@@ -234,7 +240,7 @@ const ChatAdvisorWidget = ({ clientUser, onOrderProduct, orderingProductId, onWa
               onChange={(e) => setInput(e.target.value)}
               maxLength={500}
               disabled={sending}
-              placeholder="Hỏi gói theo ngân sách hoặc nhu cầu..."
+              placeholder="Đặt câu hỏi về gói dịch vụ, thanh toán, triển khai..."
               className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-50"
             />
             <button
