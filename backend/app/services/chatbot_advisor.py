@@ -57,7 +57,7 @@ TOPIC_KEYWORDS: List[Tuple[Tuple[str, ...], Tuple[str, ...]]] = [
     (("database", "mysql", "csdl", "cơ sở dữ liệu", "cluster", "ha", "dự phòng"), ("MySQL", "Cơ sở Dữ liệu")),
     (("soc", "siem", "giám sát", "24/7", "cảnh báo", "cô lập"), ("SOC", "Vận hành SOC")),
     (("pentest", "kiểm thử", "đánh giá", "audit", "lỗ hổng", "xâm nhập", "kiểm định"), ("Kiểm thử", "Kiểm định Bảo mật")),
-    (("firewall", "tường lửa", "thiết bị", "phần cứng", "10gbps", "ips", "ngfw", "vpn"), ("Tường lửa", "Thiết bị Mạng")),
+    (("firewall", "tường lửa", "thiết bị mạng", "thiết bị tường lửa", "phần cứng", "10gbps", "ips", "ngfw", "vpn"), ("Tường lửa", "Thiết bị Mạng")),
     (("cloud", "server", "vps", "máy chủ", "nvme", "hosting", "cpu", "ram"), ("Cloud", "Hạ tầng Cloud")),
 ]
 
@@ -135,6 +135,7 @@ CHAT_STOPWORDS = {
     "đây", "khi", "còn", "hơn", "nhất", "cấp", "thứ", "cái", "nào", "đang",
     "hiện", "tại", "vậy", "nhé", "nha", "ạ", "với", "nên", "dùng", "xem",
     "hỏi", "biết", "thêm", "chi", "tiết", "nào", "loại", "hàng", "sản", "phẩm",
+    "thiết", "tế", "đồ", "máy",
 }
 
 AI_REFUSAL_PHRASES = (
