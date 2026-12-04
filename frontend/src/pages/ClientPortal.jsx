@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   clientLogin,
   clientRegister,
@@ -8,11 +8,40 @@ import {
   fetchClientOrders,
   createClientOrder,
   fetchClientOrder,
-  probeClientExposedFile,
 } from '../services/api';
 
+const parseVndAmount = (display) => {
+  if (!display) return 0;
+  const digits = String(display).replace(/[^0-9]/g, '');
+  return digits ? Number(digits) : 0;
+};
+
+const formatVnd = (amount) => {
+  if (!amount) return '0 VNĐ';
+  return `${amount.toLocaleString('vi-VN')} VNĐ`;
+};
+
+const getOrderStatusBadge = (statusText) => {
+  const s = (statusText || '').toLowerCase();
+  if (s.includes('thanh toán') || s.includes('vận hành')) {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  }
+  if (s.includes('kích hoạt') || s.includes('xác nhận')) {
+    return 'bg-blue-50 text-blue-700 border-blue-200';
+  }
+  return 'bg-amber-50 text-amber-700 border-amber-200';
+};
+
+const getInitials = (name, username) => {
+  const raw = (name || username || 'KH').trim();
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+  return raw.slice(0, 2).toUpperCase();
+};
+
 const ClientPortal = ({ onSwitchToSoc }) => {
-  // Phiên khách hàng độc lập (JWT riêng, hỗ trợ nhiều khách hàng đăng ký & đăng nhập đồng thời)
   const [clientUser, setClientUser] = useState(() => {
     try {
       const saved = localStorage.getItem('secops_client_user');
@@ -21,6 +50,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       return null;
     }
   });
+  const [portalTab, setPortalTab] = useState('store'); // 'store' | 'dashboard'
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState('login');
   const [authForm, setAuthForm] = useState({
@@ -32,27 +62,23 @@ const ClientPortal = ({ onSwitchToSoc }) => {
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  // IP thực từ Server / Proxy làm mặc định; cho phép bật Lab Override nếu cần test từ localhost
-  const [useLabIp, setUseLabIp] = useState(false);
-  const [labIp, setLabIp] = useState('192.168.14.128');
-  const activeIpParam = useLabIp ? labIp : undefined;
-
   const [accessStatus, setAccessStatus] = useState({
     client_ip: '',
     is_blocked: false,
     block_reason: null,
-    active_virtual_patches: [],
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('all');
   const [products, setProducts] = useState([]);
   const [myOrders, setMyOrders] = useState([]);
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [lookupOrderId, setLookupOrderId] = useState('');
   const [orderResult, setOrderResult] = useState(null);
-  const [probeResult, setProbeResult] = useState(null);
   const [portalAlert, setPortalAlert] = useState(null);
   const [loading, setLoading] = useState(false);
   const [orderingProductId, setOrderingProductId] = useState(null);
 
-  // Kiểm tra phiên JWT khách hàng khi mở trang
   useEffect(() => {
     const token = localStorage.getItem('secops_client_token');
     if (!token) {
@@ -77,39 +103,89 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       return;
     }
     try {
-      const data = await fetchClientOrders(activeIpParam);
+      const data = await fetchClientOrders();
       setMyOrders(Array.isArray(data?.orders) ? data.orders : []);
     } catch {
       setMyOrders([]);
     }
-  }, [activeIpParam]);
+  }, []);
 
   const checkStatusAndProducts = useCallback(async () => {
     try {
-      const st = await fetchClientAccessStatus(activeIpParam);
+      const st = await fetchClientAccessStatus();
       setAccessStatus(st);
       if (!st.is_blocked) {
-        const prodData = await searchClientProducts('', activeIpParam);
+        const prodData = await searchClientProducts('');
         setProducts(prodData.products || []);
         await loadOrdersIfLoggedIn();
       }
     } catch (err) {
-      setPortalAlert({
-        type: 'error',
-        text: err?.response?.data?.detail || err.message,
-      });
+      if (err?.response?.status === 403) {
+        setAccessStatus((prev) => ({
+          ...prev,
+          is_blocked: true,
+          block_reason: err?.response?.data?.detail || 'Truy cập bị từ chối bởi tường lửa bảo vệ.',
+        }));
+      } else {
+        setPortalAlert({
+          type: 'error',
+          text: err?.response?.data?.detail || err.message,
+        });
+      }
     }
-  }, [activeIpParam, loadOrdersIfLoggedIn]);
+  }, [loadOrdersIfLoggedIn]);
 
   useEffect(() => {
     checkStatusAndProducts();
     const timer = setInterval(() => {
-      fetchClientAccessStatus(activeIpParam)
+      fetchClientAccessStatus()
         .then((st) => setAccessStatus(st))
         .catch(() => {});
     }, 5000);
     return () => clearInterval(timer);
-  }, [activeIpParam, checkStatusAndProducts]);
+  }, [checkStatusAndProducts]);
+
+  const categories = useMemo(() => {
+    const set = new Set(products.map((p) => p.category).filter(Boolean));
+    return ['all', ...Array.from(set)];
+  }, [products]);
+
+  const displayedProducts = useMemo(() => {
+    if (selectedCategory === 'all') return products;
+    return products.filter((p) => p.category === selectedCategory);
+  }, [products, selectedCategory]);
+
+  const orderStats = useMemo(() => {
+    const totalCount = myOrders.length;
+    const paidCount = myOrders.filter((o) =>
+      (o.status || '').toLowerCase().includes('thanh toán') ||
+      (o.status || '').toLowerCase().includes('vận hành')
+    ).length;
+    const processingCount = totalCount - paidCount;
+    const totalValue = myOrders.reduce((acc, o) => acc + parseVndAmount(o.total), 0);
+    return { totalCount, paidCount, processingCount, totalValue };
+  }, [myOrders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return myOrders.filter((o) => {
+      if (orderStatusFilter !== 'all') {
+        const st = (o.status || '').toLowerCase();
+        if (orderStatusFilter === 'paid' && !(st.includes('thanh toán') || st.includes('vận hành'))) {
+          return false;
+        }
+        if (orderStatusFilter === 'processing' && (st.includes('thanh toán') || st.includes('vận hành'))) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        String(o.order_id).includes(q) ||
+        (o.product || '').toLowerCase().includes(q) ||
+        (o.status || '').toLowerCase().includes(q)
+      );
+    });
+  }, [myOrders, orderSearch, orderStatusFilter]);
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
@@ -119,7 +195,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
     try {
       const res =
         authMode === 'login'
-          ? await clientLogin(authForm.username, authForm.password, activeIpParam)
+          ? await clientLogin(authForm.username, authForm.password)
           : await clientRegister({
               username: authForm.username,
               email: authForm.email,
@@ -133,7 +209,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
       setAuthForm({ username: '', password: '', email: '', full_name: '' });
       setPortalAlert({
         type: 'success',
-        text: `Xin chào ${res.user.full_name || res.user.username}! Đã xác thực tài khoản (${res.user.role}).`,
+        text: `Xin chào ${res.user.full_name || res.user.username}! Đăng nhập thành công.`,
       });
       await loadOrdersIfLoggedIn();
     } catch (err) {
@@ -152,25 +228,22 @@ const ClientPortal = ({ onSwitchToSoc }) => {
     setClientUser(null);
     setMyOrders([]);
     setOrderResult(null);
-    setPortalAlert({
-      type: 'success',
-      text: 'Đã đăng xuất khỏi tài khoản khách hàng.',
-    });
+    setPortalTab('store');
+    setPortalAlert({ type: 'success', text: 'Bạn đã đăng xuất khỏi tài khoản.' });
   };
 
-  const handleSearch = async (e, customQuery) => {
+  const handleSearch = async (e) => {
     if (e) e.preventDefault();
-    const q = customQuery !== undefined ? customQuery : searchQuery;
-    if (customQuery !== undefined) setSearchQuery(customQuery);
     setLoading(true);
     setPortalAlert(null);
+    setSelectedCategory('all');
     try {
-      const res = await searchClientProducts(q, activeIpParam);
+      const res = await searchClientProducts(searchQuery);
       setProducts(res.products || []);
-      if (q) {
+      if (searchQuery.trim()) {
         setPortalAlert({
           type: 'success',
-          text: `Tìm thấy ${res.products?.length || 0} dịch vụ phù hợp với "${q}".`,
+          text: `Tìm thấy ${res.products?.length || 0} dịch vụ phù hợp với "${searchQuery}".`,
         });
       }
     } catch (err) {
@@ -184,21 +257,19 @@ const ClientPortal = ({ onSwitchToSoc }) => {
   const handlePlaceOrder = async (product) => {
     if (!clientUser) {
       setAuthMode('login');
+      setAuthError('');
       setShowAuthModal(true);
-      setPortalAlert({
-        type: 'warning',
-        text: 'Vui lòng đăng nhập hoặc đăng ký tài khoản khách hàng để đặt mua dịch vụ và lưu đơn hàng vào MySQL.',
-      });
       return;
     }
     setOrderingProductId(product.id);
     setPortalAlert(null);
     try {
-      const created = await createClientOrder({ product_id: product.id, quantity: 1 }, activeIpParam);
+      const created = await createClientOrder({ product_id: product.id, quantity: 1 });
       setOrderResult(created);
       setPortalAlert({
         type: 'success',
-        text: `Đặt hàng thành công! Mã đơn hàng #${created.order_id} (${created.product}) đã được ghi nhận.`,
+        text: `Đặt hàng thành công! Mã đơn #${created.order_id} (${created.product}) đã được thêm vào Bảng điều khiển đơn hàng.`,
+        showGoDashboard: true,
       });
       await loadOrdersIfLoggedIn();
     } catch (err) {
@@ -211,173 +282,190 @@ const ClientPortal = ({ onSwitchToSoc }) => {
     }
   };
 
-  const handleViewOrder = async (orderId) => {
+  const handleViewOrder = async (orderIdRaw) => {
+    const parsedId = parseInt(String(orderIdRaw).replace(/[^0-9]/g, ''), 10);
+    if (!parsedId || parsedId <= 0) {
+      setPortalAlert({ type: 'error', text: 'Vui lòng nhập mã đơn hàng hợp lệ (số nguyên dương).' });
+      return;
+    }
     setOrderResult(null);
     setPortalAlert(null);
     try {
-      const res = await fetchClientOrder(orderId, activeIpParam);
+      const res = await fetchClientOrder(parsedId);
       setOrderResult(res);
-      const isMine = clientUser && res.user_id === clientUser.id;
-      if (!isMine && res.is_sensitive) {
-        setPortalAlert({
-          type: 'warning',
-          text: `⚠️ [CẢNH BÁO BOLA/IDOR] Truy cập trái phép Đơn hàng VIP #${orderId} của chủ sở hữu khác (${res.owner_username})! SOC đã ghi nhận cảnh báo mức HIGH (CVSS 8.1).`,
-        });
+    } catch (err) {
+      setPortalAlert({
+        type: 'error',
+        text: err?.response?.data?.detail || err.message,
+      });
+      if (err?.response?.status === 403) {
+        await checkStatusAndProducts();
       }
-    } catch (err) {
-      setPortalAlert({
-        type: 'error',
-        text: err?.response?.data?.detail || err.message,
-      });
-      await checkStatusAndProducts();
     }
   };
 
-  const handleProbeFile = async (uri, displayPath) => {
-    setProbeResult(null);
-    setPortalAlert(null);
-    try {
-      const res = await probeClientExposedFile(uri, activeIpParam);
-      setProbeResult(res);
-      setPortalAlert({
-        type: 'warning',
-        text: `⚠️ Phát hiện đường dẫn cấu hình ${displayPath} đang mở! Cảnh báo đã được đẩy về SOC Dashboard.`,
-      });
-    } catch (err) {
-      setPortalAlert({
-        type: 'error',
-        text: err?.response?.data?.detail || err.message,
-      });
-    }
+  const handleLookupSubmit = (e) => {
+    e.preventDefault();
+    handleViewOrder(lookupOrderId);
   };
-
-  const displayedIp = accessStatus.client_ip || (useLabIp ? labIp : 'Đang nhận diện...');
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
-      {/* Thanh điều hướng Cổng Web Khách hàng */}
-      <nav className="bg-white border-b border-slate-200 shadow-sm sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center text-lg shadow">
-              CV
-            </div>
-            <div>
-              <span className="text-lg font-bold text-slate-900 tracking-tight">
-                CloudViet Portal — Cổng Dịch Vụ Khách Hàng
-              </span>
-              <p className="text-xs text-slate-500">
-                Hệ thống dịch vụ Cloud &amp; Hạ tầng bảo vệ 24/7 bởi SecOps WAF &amp; Virtual Patching
-              </p>
-            </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Thanh điều hướng CloudViet Enterprise có nút chuyển Cửa hàng / Bảng điều khiển Đơn hàng */}
+      <nav className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setPortalTab('store')}
+              className="flex items-center gap-3 text-left"
+            >
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-bold flex items-center justify-center text-lg shadow-sm">
+                CV
+              </div>
+              <div>
+                <span className="text-lg font-bold text-slate-900 tracking-tight block leading-tight">
+                  CloudViet Enterprise
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Hạ tầng Cloud &amp; Bảo mật Doanh nghiệp
+                </span>
+              </div>
+            </button>
+
+            {/* Menu điều hướng chính của Khách hàng */}
+            {!accessStatus.is_blocked && (
+              <div className="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPortalTab('store')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    portalTab === 'store'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Cửa hàng Dịch vụ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalTab('dashboard');
+                    loadOrdersIfLoggedIn();
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                    portalTab === 'dashboard'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Dashboard Đơn hàng</span>
+                  {clientUser && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">
+                      {myOrders.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Hiển thị IP thật nhận diện từ máy khách / Reverse Proxy */}
-            <div className="flex items-center gap-2 bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs">
-              <span className="text-slate-600 font-medium">IP kết nối:</span>
-              <span className="font-mono font-semibold text-blue-700">{displayedIp}</span>
-              <label className="flex items-center gap-1 ml-1 text-[11px] text-slate-500 cursor-pointer border-l border-slate-300 pl-2">
-                <input
-                  type="checkbox"
-                  checked={useLabIp}
-                  onChange={(e) => {
-                    setUseLabIp(e.target.checked);
-                    setPortalAlert(null);
-                  }}
-                />
-                Lab IP
-              </label>
-              {useLabIp && (
-                <select
-                  value={labIp}
-                  onChange={(e) => setLabIp(e.target.value)}
-                  className="bg-white border border-slate-300 rounded px-1.5 py-0.5 font-mono text-[11px] text-slate-800"
-                >
-                  <option value="192.168.14.128">192.168.14.128</option>
-                  <option value="192.168.56.105">192.168.56.105</option>
-                  <option value="104.244.76.13">104.244.76.13</option>
-                </select>
-              )}
-            </div>
-
-            {clientUser ? (
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold">
-                  👤 {clientUser.full_name || clientUser.username} ({clientUser.role})
-                </span>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-rose-600 hover:text-white text-slate-700 text-xs font-semibold transition"
-                >
-                  Đăng xuất
-                </button>
-              </div>
-            ) : (
+            {/* Nút mở nhanh Dashboard trên màn hình nhỏ (mobile) */}
+            {!accessStatus.is_blocked && (
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode('login');
-                  setAuthError('');
-                  setShowAuthModal(true);
+                  const next = portalTab === 'store' ? 'dashboard' : 'store';
+                  setPortalTab(next);
+                  if (next === 'dashboard') loadOrdersIfLoggedIn();
                 }}
-                className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition shadow-sm"
+                className="md:hidden px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold"
               >
-                🔐 Đăng nhập / Đăng ký Khách hàng
+                {portalTab === 'store'
+                  ? `Dashboard Đơn hàng (${clientUser ? myOrders.length : 0})`
+                  : '← Cửa hàng'}
               </button>
             )}
 
-            <a
-              href="/"
-              onClick={(e) => {
-                if (onSwitchToSoc) {
-                  e.preventDefault();
-                  onSwitchToSoc();
-                }
-              }}
-              className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition shadow-sm"
-            >
-              🛡️ Trang Quản Trị SOC →
-            </a>
+            {clientUser ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalTab('dashboard');
+                    loadOrdersIfLoggedIn();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-semibold transition"
+                >
+                  👤 {clientUser.full_name || clientUser.username}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium transition"
+                >
+                  Đăng xuất
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError('');
+                    setShowAuthModal(true);
+                  }}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold transition"
+                >
+                  Đăng nhập
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('register');
+                    setAuthError('');
+                    setShowAuthModal(true);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition shadow-sm"
+                >
+                  Đăng ký
+                </button>
+              </>
+            )}
           </div>
         </div>
       </nav>
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 md:p-8 space-y-6">
+      {/* Nội dung chính */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 md:p-8 space-y-6">
         {accessStatus.is_blocked ? (
-          <div className="bg-red-950 text-white rounded-2xl p-8 md:p-12 border-2 border-red-600 shadow-2xl text-center space-y-5">
+          <div className="bg-red-950 text-white rounded-2xl p-8 md:p-12 border-2 border-red-600 shadow-2xl text-center space-y-5 max-w-3xl mx-auto my-8">
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-600/30 border border-red-400 text-3xl">
               🚫
             </div>
-            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight text-red-200">
-              403 FORBIDDEN — TRUY CẬP BỊ PHONG TỎA TỰ ĐỘNG
-            </h2>
-            <p className="text-sm md:text-base text-red-100 max-w-2xl mx-auto">
-              Địa chỉ IP của bạn (<span className="font-mono font-bold text-amber-300">{displayedIp}</span>) đã bị
-              <strong> Hệ thống Quản lý Tài sản &amp; Phản ứng An toàn Thông tin (SOC)</strong> cô lập trên tường lửa
-              do phát hiện vi phạm WAF.
+            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-red-200">
+              403 FORBIDDEN — ACCESS DENIED
+            </h1>
+            <p className="text-sm md:text-base text-red-100 max-w-xl mx-auto">
+              Kết nối từ địa chỉ IP <span className="font-mono font-bold text-amber-300">{accessStatus.client_ip}</span> đã bị hệ thống tường lửa bảo vệ từ chối do phát hiện lưu lượng bất thường.
             </p>
             <div className="bg-red-900/60 border border-red-700 rounded-xl p-4 max-w-xl mx-auto text-left text-xs md:text-sm font-mono space-y-1">
-              <div>• Địa chỉ IP bị khóa: {displayedIp}</div>
-              <div>• Lý do phong tỏa: {accessStatus.block_reason}</div>
-              <div>• Trạng thái kết nối: DROPPED / ISOLATED</div>
+              <div>• Client IP : {accessStatus.client_ip || 'Unknown'}</div>
+              <div>• Status    : BLOCKED / ISOLATED</div>
+              <div>• Detail    : {accessStatus.block_reason || 'Security Policy Violation'}</div>
             </div>
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={onSwitchToSoc}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold shadow-lg transition"
-              >
-                Chuyển sang Trang SOC để bấm &quot;Gỡ cô lập (Un-isolate)&quot;
-              </button>
-            </div>
+            <p className="text-xs text-red-200/80">
+              Nếu bạn cho rằng đây là nhầm lẫn, vui lòng liên hệ quản trị hệ thống để được hỗ trợ mở khóa.
+            </p>
           </div>
         ) : (
           <>
+            {/* Thông báo phản hồi chung */}
             {portalAlert && (
               <div
-                className={`p-4 rounded-xl border text-sm font-medium flex items-center justify-between gap-4 ${
+                className={`p-4 rounded-xl border text-sm font-medium flex flex-wrap items-center justify-between gap-3 ${
                   portalAlert.type === 'error'
                     ? 'bg-red-50 border-red-300 text-red-800'
                     : portalAlert.type === 'warning'
@@ -386,204 +474,403 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                 }`}
               >
                 <span>{portalAlert.text}</span>
-                <button
-                  onClick={() => setPortalAlert(null)}
-                  className="text-xs underline whitespace-nowrap"
-                >
-                  Đóng
-                </button>
+                <div className="flex items-center gap-3">
+                  {portalAlert.showGoDashboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortalTab('dashboard');
+                        setPortalAlert(null);
+                      }}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                    >
+                      Mở Dashboard Đơn hàng →
+                    </button>
+                  )}
+                  <button onClick={() => setPortalAlert(null)} className="text-xs underline whitespace-nowrap">
+                    Đóng
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Khu vực 1: Danh mục Dịch vụ từ MySQL & Đặt hàng thật */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    1. Danh mục Dịch vụ Cloud &amp; Bảo mật
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Đăng nhập để đặt mua dịch vụ và theo dõi đơn hàng trực tuyến. Mọi truy vấn bất thường (SQLi/XSS) đều được WAF phát hiện và ngăn chặn tự động.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSearch(null, "' OR 1=1 --")}
-                    className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 text-xs font-semibold transition"
-                  >
-                    ⚡ Kiểm thử WAF (SQLi)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSearch(null, '<script>alert(1)</script>')}
-                    className="px-3 py-1.5 rounded-lg bg-orange-100 hover:bg-orange-600 text-orange-700 hover:text-white border border-orange-300 text-xs font-semibold transition"
-                  >
-                    ⚡ Kiểm thử WAF (XSS)
-                  </button>
-                </div>
-              </div>
-
-              <form onSubmit={(e) => handleSearch(e)} className="flex flex-col sm:flex-row gap-3">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Tìm kiếm dịch vụ (VD: Cloud, SSL, Firewall, Backup)..."
-                  className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition whitespace-nowrap"
-                >
-                  {loading ? 'Đang tìm...' : 'Tìm kiếm Dịch vụ'}
-                </button>
-              </form>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-                {products.map((item) => (
-                  <div
-                    key={item.id}
-                    className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 hover:bg-white hover:shadow-md transition flex flex-col justify-between"
-                  >
-                    <div>
-                      <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-blue-100 text-blue-700">
-                        {item.category}
+            {/* ============================================================== */}
+            {/* TAB 1: CỬA HÀNG DỊCH VỤ (STOREFRONT)                           */}
+            {/* ============================================================== */}
+            {portalTab === 'store' && (
+              <div className="space-y-8">
+                <section className="bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 text-white rounded-2xl p-6 sm:p-8 shadow-lg space-y-5">
+                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                    <div className="max-w-2xl space-y-2">
+                      <span className="inline-block px-2.5 py-1 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[11px] font-semibold uppercase tracking-wide">
+                        Hạ tầng Đám mây &amp; Bảo mật Chuẩn Doanh nghiệp
                       </span>
-                      <h3 className="font-bold text-slate-900 mt-2 text-sm">{item.name}</h3>
-                      <p className="text-xs text-slate-600 mt-1">{item.desc}</p>
+                      <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
+                        Triển khai máy chủ Cloud &amp; giải pháp an ninh mạng trong vài phút
+                      </h1>
+                      <p className="text-sm text-slate-300">
+                        Cam kết Uptime 99.99%, sao lưu dữ liệu tự động và hỗ trợ kỹ thuật 24/7 cho mọi quy mô doanh nghiệp.
+                      </p>
                     </div>
-                    <div className="mt-4 pt-3 border-t border-slate-200 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-blue-700 text-xs">{item.price}</span>
-                        <span className="text-[11px] text-emerald-700 font-medium">{item.stock}</span>
-                      </div>
+                    {clientUser && (
                       <button
                         type="button"
-                        disabled={orderingProductId === item.id}
-                        onClick={() => handlePlaceOrder(item)}
-                        className="w-full py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                        onClick={() => {
+                          setPortalTab('dashboard');
+                          loadOrdersIfLoggedIn();
+                        }}
+                        className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition whitespace-nowrap self-start lg:self-center"
                       >
-                        {orderingProductId === item.id ? 'Đang tạo đơn...' : '🛒 Đặt mua dịch vụ'}
+                        📊 Xem Dashboard Đơn hàng ({myOrders.length}) →
                       </button>
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-3 max-w-3xl">
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Tìm kiếm gói dịch vụ (VD: Cloud Server, SSL, Firewall, WAF, Backup)..."
+                      className="flex-1 px-4 py-3 rounded-xl bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold transition whitespace-nowrap shadow"
+                    >
+                      {loading ? 'Đang tìm...' : 'Tìm kiếm'}
+                    </button>
+                  </form>
+                </section>
+
+                <section className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <h2 className="text-xl font-bold text-slate-900">Danh mục Dịch vụ</h2>
+                    <div className="flex flex-wrap gap-1.5">
+                      {categories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`px-3 py-1 rounded-full text-xs font-medium border transition ${
+                            selectedCategory === cat
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cat === 'all' ? 'Tất cả' : cat}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
 
-            {/* Khu vực 2: Đơn hàng của tôi (Lưu trong MySQL) & Kiểm thử BOLA/IDOR */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-slate-900">
-                    2. Đơn hàng của tôi &amp; Kiểm thử BOLA / IDOR
-                  </h2>
-                  <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                    {myOrders.length} đơn của bạn
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Mỗi khách hàng đăng nhập chỉ thấy đơn hàng thuộc tài khoản của mình trong MySQL. Thử truy cập trái phép sang <b>Đơn hàng VIP #999</b> để kiểm chứng cảnh báo IDOR &amp; <b>Virtual Patching</b>.
-                </p>
-
-                {clientUser && myOrders.length > 0 && (
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                    {myOrders.map((ord) => (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    {displayedProducts.map((item) => (
                       <div
-                        key={ord.order_id}
-                        className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs"
+                        key={item.id}
+                        className="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow-md hover:border-blue-200 transition flex flex-col justify-between"
                       >
                         <div>
-                          <span className="font-mono font-bold text-blue-700 mr-2">#{ord.order_id}</span>
-                          <span className="font-semibold text-slate-800">{ord.product}</span>
-                          <span className="text-slate-500 ml-2">({ord.total})</span>
+                          <span className="text-[11px] font-semibold uppercase px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
+                            {item.category}
+                          </span>
+                          <h3 className="font-bold text-slate-900 mt-3 text-sm leading-snug">{item.name}</h3>
+                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{item.desc}</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleViewOrder(ord.order_id)}
-                          className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-500 whitespace-nowrap"
-                        >
-                          Chi tiết
-                        </button>
+                        <div className="mt-5 pt-4 border-t border-slate-100 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-blue-700 text-sm">{item.price}</span>
+                            <span className="text-[11px] text-emerald-700 font-medium">{item.stock}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={orderingProductId === item.id}
+                            onClick={() => handlePlaceOrder(item)}
+                            className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                          >
+                            {orderingProductId === item.id ? 'Đang xử lý...' : 'Đăng ký dịch vụ'}
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
-                )}
+                </section>
+              </div>
+            )}
 
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleViewOrder(101)}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
-                  >
-                    ✓ Tra cứu Đơn hàng #101
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleViewOrder(999)}
-                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition"
-                  >
-                    🔓 Kiểm thử IDOR: Đơn hàng VIP (#999)
-                  </button>
-                </div>
-
-                {orderResult && (
-                  <div
-                    className={`p-4 rounded-xl border text-xs space-y-1.5 font-mono ${
-                      orderResult.is_sensitive
-                        ? 'bg-red-50 border-red-300 text-red-900'
-                        : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <div className="font-bold text-sm">
-                      Mã đơn hàng: #{orderResult.order_id} ({orderResult.status})
+            {/* ============================================================== */}
+            {/* TAB 2: DASHBOARD QUẢN LÝ ĐƠN HÀNG CỦA KHÁCH HÀNG               */}
+            {/* ============================================================== */}
+            {portalTab === 'dashboard' && (
+              <div className="space-y-6">
+                {!clientUser ? (
+                  <section className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center max-w-xl mx-auto shadow-sm space-y-4">
+                    <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl mx-auto border border-blue-100">
+                      📊
                     </div>
-                    <div>Chủ sở hữu: {orderResult.owner_username || 'N/A'} — {orderResult.customer_name}</div>
-                    <div>Dịch vụ: {orderResult.product} (SL: {orderResult.quantity || 1})</div>
-                    <div>Giá trị: {orderResult.total}</div>
-                    <div>Tham chiếu: {orderResult.card_masked || 'N/A'}</div>
-                  </div>
-                )}
-              </section>
+                    <h2 className="text-xl font-bold text-slate-900">Bảng điều khiển Đơn hàng Khách hàng</h2>
+                    <p className="text-sm text-slate-500">
+                      Vui lòng đăng nhập tài khoản khách hàng để xem thống kê chi tiêu, theo dõi trạng thái kích hoạt dịch vụ và quản lý tất cả đơn hàng của bạn.
+                    </p>
+                    <div className="flex justify-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('login');
+                          setAuthError('');
+                          setShowAuthModal(true);
+                        }}
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm"
+                      >
+                        Đăng nhập ngay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('register');
+                          setAuthError('');
+                          setShowAuthModal(true);
+                        }}
+                        className="px-5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold"
+                      >
+                        Đăng ký tài khoản mới
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <>
+                    {/* Header chào mừng khách hàng */}
+                    <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <div className="w-12 h-12 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-base shadow-sm shrink-0">
+                          {getInitials(clientUser.full_name, clientUser.username)}
+                        </div>
+                        <div>
+                          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
+                            Bảng điều khiển của {clientUser.full_name || clientUser.username}
+                          </h1>
+                          <p className="text-xs text-slate-500">
+                            Tài khoản: <span className="font-mono text-slate-700">{clientUser.username}</span> • {clientUser.email}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPortalTab('store')}
+                        className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition shadow-sm self-start sm:self-auto"
+                      >
+                        + Đăng ký thêm dịch vụ
+                      </button>
+                    </section>
 
-              {/* Khu vực 3: Kiểm thử Lộ cấu hình (.env / .git) */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-                <h2 className="text-base font-bold text-slate-900">
-                  3. Kiểm chứng Virtual Patching (.env / .git/config)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Khi kỹ sư SOC bật <b>Virtual Patch</b> trên trang quản trị, các endpoint kiểm thử nhạy cảm này sẽ lập tức trả về <code>403 Forbidden</code>.
-                </p>
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleProbeFile('/api/v1/client/exposed-env', '/.env')}
-                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold transition"
-                  >
-                    📂 Kiểm tra endpoint /.env
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleProbeFile('/api/v1/client/exposed-git', '/.git/config')}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
-                  >
-                    📂 Kiểm tra endpoint /.git/config
-                  </button>
-                </div>
+                    {/* 4 thẻ KPI tổng quan đơn hàng khách hàng */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                        <p className="text-[11px] uppercase font-semibold text-slate-400">Tổng đơn hàng</p>
+                        <p className="text-2xl font-bold text-slate-900 mt-1">{orderStats.totalCount}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Tất cả dịch vụ đã đặt</p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                        <p className="text-[11px] uppercase font-semibold text-slate-400">Đã thanh toán</p>
+                        <p className="text-2xl font-bold text-emerald-600 mt-1">{orderStats.paidCount}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Đang vận hành ổn định</p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                        <p className="text-[11px] uppercase font-semibold text-slate-400">Đang xử lý</p>
+                        <p className="text-2xl font-bold text-blue-600 mt-1">{orderStats.processingCount}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Chờ kích hoạt / xác nhận</p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                        <p className="text-[11px] uppercase font-semibold text-slate-400">Tổng giá trị</p>
+                        <p className="text-xl sm:text-2xl font-bold text-indigo-700 mt-1 truncate">
+                          {formatVnd(orderStats.totalValue)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Hóa đơn đã ghi nhận</p>
+                      </div>
+                    </div>
 
-                {probeResult && (
-                  <div className="p-4 rounded-xl bg-slate-900 text-emerald-400 font-mono text-xs space-y-1.5 overflow-x-auto">
-                    <div className="text-amber-300 font-bold">{probeResult.warning}</div>
-                    <pre className="whitespace-pre-wrap">{probeResult.content}</pre>
-                  </div>
+                    {/* Bảng danh sách đơn hàng chi tiết */}
+                    <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-200 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-bold text-slate-900 mr-2">Danh sách Đơn hàng của tôi</h2>
+                          {[
+                            { id: 'all', label: `Tất cả (${orderStats.totalCount})` },
+                            { id: 'paid', label: `Đã thanh toán (${orderStats.paidCount})` },
+                            { id: 'processing', label: `Đang xử lý (${orderStats.processingCount})` },
+                          ].map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setOrderStatusFilter(f.id)}
+                              className={`px-3 py-1 rounded-full text-xs font-medium border transition ${
+                                orderStatusFilter === f.id
+                                  ? 'bg-blue-600 text-white border-blue-600'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={orderSearch}
+                          onChange={(e) => setOrderSearch(e.target.value)}
+                          placeholder="Tìm mã đơn hoặc tên dịch vụ..."
+                          className="w-full md:w-64 px-3.5 py-1.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                        />
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-sm">
+                          <thead>
+                            <tr className="bg-slate-50 text-slate-500 uppercase text-[11px] tracking-wider border-b border-slate-200">
+                              <th className="py-3 px-5">Mã đơn</th>
+                              <th className="py-3 px-4">Tên dịch vụ</th>
+                              <th className="py-3 px-4">Số lượng</th>
+                              <th className="py-3 px-4">Tổng thanh toán</th>
+                              <th className="py-3 px-4">Trạng thái</th>
+                              <th className="py-3 px-4">Ngày đặt</th>
+                              <th className="py-3 px-5 text-right">Hóa đơn</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs">
+                            {filteredOrders.length === 0 ? (
+                              <tr>
+                                <td colSpan="7" className="py-8 text-center text-slate-500">
+                                  Không có đơn hàng nào phù hợp.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredOrders.map((ord) => (
+                                <tr key={ord.order_id} className="hover:bg-blue-50/30 transition-colors">
+                                  <td className="py-3.5 px-5 font-mono font-bold text-blue-700">#{ord.order_id}</td>
+                                  <td className="py-3.5 px-4 font-semibold text-slate-900">{ord.product}</td>
+                                  <td className="py-3.5 px-4 text-slate-600">{ord.quantity || 1}</td>
+                                  <td className="py-3.5 px-4 font-bold text-slate-900 whitespace-nowrap">{ord.total}</td>
+                                  <td className="py-3.5 px-4 whitespace-nowrap">
+                                    <span
+                                      className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${getOrderStatusBadge(
+                                        ord.status
+                                      )}`}
+                                    >
+                                      {ord.status}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
+                                    {ord.created_at ? new Date(ord.created_at).toLocaleString('vi-VN') : '—'}
+                                  </td>
+                                  <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleViewOrder(ord.order_id)}
+                                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-700 font-semibold transition"
+                                    >
+                                      Xem chi tiết
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+
+                    {/* Khung Tra cứu Hóa đơn nhanh & Chi tiết Hóa đơn đã chọn */}
+                    <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">Tra cứu nhanh theo mã hóa đơn</h3>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Nhập mã đơn hàng cần đối chiếu thông tin thanh toán và mã tham chiếu.
+                          </p>
+                        </div>
+                        <form onSubmit={handleLookupSubmit} className="flex gap-2.5">
+                          <input
+                            type="text"
+                            value={lookupOrderId}
+                            onChange={(e) => setLookupOrderId(e.target.value)}
+                            placeholder="Nhập mã đơn hàng (VD: 101)"
+                            className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
+                            required
+                          />
+                          <button
+                            type="submit"
+                            className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap"
+                          >
+                            Tra cứu
+                          </button>
+                        </form>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                        <h3 className="text-sm font-bold text-slate-900 mb-3">Chi tiết Hóa đơn</h3>
+                        {orderResult ? (
+                          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1.5">
+                            <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-2">
+                              <span className="font-bold text-sm text-slate-900">Đơn hàng #{orderResult.order_id}</span>
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full border font-semibold text-[11px] ${getOrderStatusBadge(
+                                  orderResult.status
+                                )}`}
+                              >
+                                {orderResult.status}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Khách hàng:</span>{' '}
+                              <span className="font-semibold text-slate-900">{orderResult.customer_name}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Dịch vụ:</span>{' '}
+                              <span className="font-medium text-slate-800">
+                                {orderResult.product} (SL: {orderResult.quantity || 1})
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Tổng thanh toán:</span>{' '}
+                              <span className="font-bold text-blue-700">{orderResult.total}</span>
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-600 pt-1">
+                              Mã tham chiếu: {orderResult.card_masked || '—'}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-400 italic py-4">
+                            Chọn nút &quot;Xem chi tiết&quot; ở bảng đơn hàng hoặc nhập mã hóa đơn bên trái để hiển thị.
+                          </p>
+                        )}
+                      </div>
+                    </section>
+                  </>
                 )}
-              </section>
-            </div>
+              </div>
+            )}
           </>
         )}
-      </div>
+      </main>
+
+      {/* Footer */}
+      <footer className="bg-white border-t border-slate-200 mt-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <span>© 2026 CloudViet Enterprise Infrastructure. All rights reserved.</span>
+          <a
+            href="/"
+            onClick={(e) => {
+              if (onSwitchToSoc) {
+                e.preventDefault();
+                onSwitchToSoc();
+              }
+            }}
+            className="text-slate-500 hover:text-blue-600 transition"
+          >
+            Cổng quản trị nội bộ →
+          </a>
+        </div>
+      </footer>
 
       {/* Modal Đăng nhập / Đăng ký Khách hàng */}
       {showAuthModal && (
@@ -591,7 +878,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
-                {authMode === 'login' ? 'Đăng nhập Khách hàng' : 'Đăng ký Tài khoản Khách hàng'}
+                {authMode === 'login' ? 'Đăng nhập Khách hàng' : 'Đăng ký Tài khoản mới'}
               </h3>
               <button
                 onClick={() => setShowAuthModal(false)}
@@ -612,7 +899,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                   type="text"
                   value={authForm.username}
                   onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
-                  placeholder="VD: khachhang_an hoặc tên mới"
+                  placeholder="Nhập tên đăng nhập"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
                   required
                 />
@@ -659,7 +946,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                   ? 'Đang xác thực...'
                   : authMode === 'login'
                   ? 'Đăng nhập'
-                  : 'Đăng ký tài khoản khách hàng'}
+                  : 'Tạo tài khoản'}
               </button>
             </form>
             <div className="text-center text-xs text-slate-500">
@@ -671,7 +958,7 @@ const ClientPortal = ({ onSwitchToSoc }) => {
                   }}
                   className="underline text-blue-600"
                 >
-                  Chưa có tài khoản? Đăng ký ngay (Vai trò Customer)
+                  Chưa có tài khoản? Đăng ký ngay
                 </button>
               ) : (
                 <button
